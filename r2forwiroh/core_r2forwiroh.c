@@ -41,11 +41,11 @@ static void fw_poll(RCorePluginSession *session) {
 	fw->dispatching = true;
 	for (i = 0; i < 16; i++) {
 		char *raw = r2fw_call (fw->transport, "{\"op\":\"next\"}");
-		RJson *json = r_json_parsedup (raw);
+		RJson *json = raw? r_json_parsedup (raw): NULL;
 		r2fw_string_free (raw);
-		const RJson *next = r_json_get (json, "data");
-		const RJson *request = r_json_get (next, "request");
-		const char *op = r_json_get_str (request, "op");
+		const RJson *next = json? r_json_get (json, "data"): NULL;
+		const RJson *request = next? r_json_get (next, "request"): NULL;
+		const char *op = request? r_json_get_str (request, "op"): NULL;
 		if (!op) {
 			r_json_free (json);
 			break;
@@ -88,8 +88,9 @@ static bool fw_remote(RCmdContext *ctx) {
 		args[1] = job;
 	}
 	char *reply = r2fw_command (fw->transport, args, r_cmdctx_argc (ctx));
-	RJson *json = r_json_parsedup (reply);
-	const char *qr = r_json_get_str (r_json_get (json, "data"), "qr");
+	RJson *json = reply? r_json_parsedup (reply): NULL;
+	const RJson *data = json? r_json_get (json, "data"): NULL;
+	const char *qr = data? r_json_get_str (data, "qr"): NULL;
 	r_cons_println (ctx->cons, qr? qr: reply);
 	bool ok = json && !r_json_get (json, "error");
 	r_json_free (json);
