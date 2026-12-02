@@ -1,5 +1,7 @@
 /* radare2 - LGPL - Copyright 2026 - pancake */
 
+#define NES_AUDIO_PRIME_MS 150
+
 static int nes_image_mode(const Nes *nes) {
 	const int color = r_config_get_i (nes->core->config, "scr.color");
 	return color >= 3? 'r': color == 2? '2': color? 'A': 'a';
@@ -96,6 +98,10 @@ static void nes_play(Nes *nes, ut64 hold_ms) {
 		R_LOG_ERROR ("NES play mode requires an interactive terminal");
 		return;
 	}
+	nes_audio_flush (nes);
+	ut64 audio_consumed = nes->audio_bytes;
+	bool audio = nes_audio_start (nes);
+	bool priming = audio;
 	const bool previous_vmode = core->vmode;
 	const bool mouse = cons->mouse;
 	const bool cup = !previous_vmode && r_cons_set_cup (true);
@@ -108,12 +114,25 @@ static void nes_play(Nes *nes, ut64 hold_ms) {
 	r_cons_break_push (cons, NULL, NULL);
 	r_cons_clear (cons);
 	ut64 next_render = 0;
+	ut64 start_time = r_time_now_mono ();
+	ut64 start_cycle = nes->cycles;
 	ut32 wait_ms = 0;
 	while (!r_cons_is_breaked (cons) && nes_visual_input (nes, release, hold_us, wait_ms)) {
 		const ut64 start = r_time_now_mono ();
-		const ut64 first_cycle = nes->cycles;
 		if (!nes_run (nes, 1)) {
 			break;
+		}
+		nes_audio_flush (nes);
+		// Prime the queue before pacing playback against the host clock.
+		if (priming && nes->audio_bytes - audio_consumed >= NES_AUDIO_RATE * 2 * NES_AUDIO_PRIME_MS / 1000) {
+			priming = false;
+			start_time = r_time_now_mono ();
+			start_cycle = nes->cycles;
+		}
+		if (audio && !priming && !nes_audio_submit (nes, &audio_consumed)) {
+			R_LOG_WARN ("NES audio playback stopped");
+			r_core_call (core, "auq-");
+			audio = false;
 		}
 		if (start >= next_render) {
 			int rows;
@@ -132,11 +151,15 @@ static void nes_play(Nes *nes, ut64 hold_ms) {
 			}
 			next_render = start + 33333;
 		}
-		const ut64 elapsed = r_time_now_mono () - start;
-		const ut64 period = (nes->cycles - first_cycle) * 1000000 / NES_NTSC_CPU_HZ;
-		wait_ms = period > elapsed? (period - elapsed) / 1000: 0;
+		const ut64 now = r_time_now_mono ();
+		const ut64 deadline = start_time + (nes->cycles - start_cycle) * 1000000 / NES_NTSC_CPU_HZ;
+		wait_ms = !priming && deadline > now? (deadline - now) / 1000: 0;
 	}
 	r_cons_break_pop (cons);
+	nes_audio_flush (nes);
+	if (audio) {
+		r_core_call (core, "auq-");
+	}
 	nes->held = 0;
 	r_cons_set_raw (cons, previous_vmode);
 	r_cons_show_cursor (cons, true);

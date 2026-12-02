@@ -6,9 +6,13 @@
 
 #define NES_CACHE_SIZE 1024
 #define NES_NTSC_CPU_HZ 1789773
+#define NES_AUDIO_BUFFER 0x40000
+#define NES_AUDIO_SIZE 32768
 #define NES_RESET 0xfffc
 #define NES_NMI 0xfffa
 #define NES_IRQ 0xfffe
+
+#include "apu.inc.c"
 
 typedef struct {
 	ut64 key;
@@ -18,7 +22,7 @@ typedef struct {
 
 typedef struct {
 	RCore *core;
-	int flash_fd, ram_fd, frame_fd;
+	int flash_fd, ram_fd, frame_fd, audio_fd;
 	ut32 bank, previous_bank, slots[4];
 	bool previous_va;
 	REsilCallbacks callbacks;
@@ -26,6 +30,10 @@ typedef struct {
 	ut32 flash_mask;
 	NesMapper mapper;
 	NesPpu ppu;
+	NesApu apu;
+	ut8 audio_samples[1024];
+	unsigned audio_pending;
+	ut64 audio_bytes, audio_cycles;
 	NesInstruction cache[NES_CACHE_SIZE];
 	ut64 cycles, polls;
 	unsigned dma_cycles;
@@ -33,6 +41,8 @@ typedef struct {
 	bool strobe, stopped;
 	ut8 io_regs[0x2000];
 } Nes;
+
+#include "audio.inc.c"
 
 static Nes *nes_get(REsil *esil) {
 	return esil->cb.user;
@@ -72,7 +82,8 @@ static ut8 nes_read(Nes *nes, ut16 addr) {
 			return 0x40 | byte;
 		}
 		if (addr == 0x4015) {
-			return 0;
+			nes_audio_sync (nes);
+			return nes_apu_status (&nes->apu);
 		}
 		if (addr >= 0x4100 && addr <= 0x410b) {
 			return nes->mapper.cpu[addr & 15];
@@ -102,6 +113,11 @@ static void nes_write(Nes *nes, ut16 addr, ut8 value) {
 	}
 	if (addr < 0x6000) {
 		nes->io_regs[addr - 0x4000] = value;
+		if (addr <= 0x400f || addr == 0x4015 || addr == 0x4017) {
+			nes_audio_sync (nes);
+			nes_apu_write (&nes->apu, addr, value);
+			return;
+		}
 		switch (addr) {
 		case 0x4014: {
 			static const unsigned lengths[] = { 256, 256, 256, 256, 16, 32, 64, 128 };
@@ -170,6 +186,10 @@ static bool nes_mem_write(REsil *esil, ut64 addr, const ut8 *buf, int len) {
 static void nes_tick(Nes *nes, unsigned cycles) {
 	NesPpu *ppu = &nes->ppu;
 	nes->cycles += cycles;
+	// Catch up at frame-counter events so IRQs are visible to the next instruction.
+	if (nes->cycles - nes->audio_cycles >= nes->apu.frame_timer) {
+		nes_audio_sync (nes);
+	}
 	ppu->dot += cycles * 3;
 	while (ppu->dot >= 341) {
 		ppu->dot -= 341;
@@ -255,7 +275,7 @@ static bool nes_step(Nes *nes, RRegItem *pc_reg) {
 	if (nes->stopped) {
 		return false;
 	}
-	if (nes->ppu.nmi || (nes->mapper.irq && !r_reg_getv (reg, "I"))) {
+	if (nes->ppu.nmi || ((nes->mapper.irq || nes->apu.frame_irq) && !r_reg_getv (reg, "I"))) {
 		const unsigned vector = nes->ppu.nmi? NES_NMI: NES_IRQ;
 		nes->ppu.nmi = false;
 		if (r_esil_fire_interrupt (esil, vector)) {
@@ -314,10 +334,14 @@ static void nes_fini(REsil *esil, void *user) {
 	if (nes->frame_fd >= 0) {
 		r_io_fd_close (core->io, nes->frame_fd);
 	}
+	if (nes->audio_fd >= 0) {
+		r_io_fd_close (core->io, nes->audio_fd);
+	}
 	if (nes->flash_fd >= 0) {
 		r_io_use_fd (core->io, nes->flash_fd);
 	}
 	r_flag_unset_name (core->flags, "nes.framebuffer");
+	r_flag_unset_name (core->flags, "nes.audio");
 	int i;
 	for (i = 0; i < NES_CACHE_SIZE; i++) {
 		free (nes->cache[i].esil);
@@ -334,7 +358,7 @@ static void *nes_alloc(REsil *esil) {
 	nes->core = esil->anal->coreb.core;
 	nes->callbacks = esil->cb;
 	nes->bank = UT32_MAX;
-	nes->flash_fd = nes->ram_fd = nes->frame_fd = -1;
+	nes->flash_fd = nes->ram_fd = nes->frame_fd = nes->audio_fd = -1;
 	esil->cb.user = nes;
 	esil->cb.hook_mem_read = nes_mem_read;
 	esil->cb.hook_mem_write = nes_mem_write;
@@ -419,6 +443,11 @@ static Nes *nes_init(RCore *core) {
 		goto fail;
 	}
 	nes->frame_fd = frame->fd;
+	RIODesc *audio = r_io_open_nomap (core->io, "malloc://" STRINGIFY (NES_AUDIO_SIZE), R_PERM_RW, 0);
+	if (!audio) {
+		goto fail;
+	}
+	nes->audio_fd = audio->fd;
 	int i;
 	for (i = 0; i < 4; i++) {
 		RIOMap *slot = nes_map (core, fd, R_PERM_RX, 0, 0x8000 + i * 0x2000, 0x2000, "nes.prg");
@@ -431,9 +460,11 @@ static Nes *nes_init(RCore *core) {
 		}
 	}
 	if (!nes_map (core, ram->fd, R_PERM_RWX, 0x1000, 0x6000, 0x2000, "nes.wram")
-			|| !nes_map (core, frame->fd, R_PERM_R, 0, NES_FRAMEBUFFER, NES_FRAME_SIZE, "nes.framebuffer")) {
+			|| !nes_map (core, frame->fd, R_PERM_R, 0, NES_FRAMEBUFFER, NES_FRAME_SIZE, "nes.framebuffer")
+			|| !nes_map (core, audio->fd, R_PERM_R, 0, NES_AUDIO_BUFFER, NES_AUDIO_SIZE, "nes.audio")) {
 		goto fail;
 	}
+	nes_apu_init (&nes->apu);
 	nes->mapper.cpu[8] = 1;
 	nes->mapper.cpu[9] = 2;
 	nes->mapper.scrambled = true;
@@ -449,6 +480,7 @@ static Nes *nes_init(RCore *core) {
 		goto fail;
 	}
 	r_flag_set (core->flags, "nes.framebuffer", NES_FRAMEBUFFER, NES_FRAME_SIZE);
+	r_flag_set (core->flags, "nes.audio", NES_AUDIO_BUFFER, NES_AUDIO_SIZE);
 	r_io_use_fd (core->io, fd);
 	return nes;
 fail:
@@ -513,6 +545,7 @@ static RCmdResult nes_call(RCmdContext *ctx) {
 		} else {
 			r_cons_break_push (ctx->cons, NULL, NULL);
 			nes_run (nes, frames);
+			nes_audio_flush (nes);
 			r_cons_break_pop (ctx->cons);
 		}
 	} else if (!strcmp (input, "step") || r_str_startswith (input, "step ")) {
@@ -528,6 +561,7 @@ static RCmdResult nes_call(RCmdContext *ctx) {
 			r_cons_break_push (ctx->cons, NULL, NULL);
 			while (count-- && !r_cons_is_breaked (ctx->cons) && nes_step (nes, pc)) {
 			}
+			nes_audio_flush (nes);
 			r_cons_break_pop (ctx->cons);
 		}
 	} else if (r_str_startswith (input, "keys ")) {
@@ -539,10 +573,11 @@ static RCmdResult nes_call(RCmdContext *ctx) {
 		}
 	} else if (!strcmp (input, "status")) {
 		r_cons_printf (ctx->cons, "pc=%04"PFMT64x" cycles=%"PFMT64u" frames=%"PFMT64u
-			" polls=%"PFMT64u" last=%02x ppu=%02x/%02x vt=%02x/%02x scrambled=%d prg=%06x,%06x,%06x,%06x\n",
+			" polls=%"PFMT64u" last=%02x ppu=%02x/%02x vt=%02x/%02x scrambled=%d prg=%06x,%06x,%06x,%06x audio=%"PFMT64u" audio_offset=%u\n",
 			r_reg_getv (core->anal->reg, "pc"), nes->cycles, nes->ppu.frames, nes->polls,
 			nes->pad1_last, nes->ppu.ctrl, nes->ppu.mask, nes->mapper.video[0], nes->mapper.video[8],
-			nes->mapper.scrambled, nes->mapper.prg[0], nes->mapper.prg[1], nes->mapper.prg[2], nes->mapper.prg[3]);
+			nes->mapper.scrambled, nes->mapper.prg[0], nes->mapper.prg[1], nes->mapper.prg[2], nes->mapper.prg[3],
+			nes->audio_bytes, (unsigned)(nes->audio_bytes % NES_AUDIO_SIZE));
 	} else if (!strcmp (input, "screen")) {
 		char *screen = r_cons_image (nes->ppu.pixels, NES_FRAME_SIZE, NES_WIDTH, nes_image_mode (nes), 3);
 		if (screen) {

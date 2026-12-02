@@ -10,7 +10,7 @@ LDLIBS+=$(shell $(PKG_CONFIG) --libs r_core)
 
 all: $(PLUGIN)
 
-$(PLUGIN): core_nes.c mapper.inc.c ppu.inc.c visual.inc.c
+$(PLUGIN): core_nes.c mapper.inc.c ppu.inc.c apu.inc.c audio.inc.c visual.inc.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -shared core_nes.c -o $@ $(LDFLAGS) $(LDLIBS)
 
 .PHONY: all

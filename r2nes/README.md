@@ -15,7 +15,9 @@ make -j2
 r2 -N -n -i ./core_nes.dylib ~/tmp/famiclone/w25q64jv_dump.bin
 ```
 
-Use `core_nes.so` on Linux. Inside radare2:
+Use `core_nes.so` on Linux. For sound, install `r2au` with
+`r2pm -ci r2au` and check for the asynchronous playback commands with
+`auq?`. Inside radare2:
 
 ```r2
 e scr.color=3
@@ -31,7 +33,9 @@ r2nes play
 
 Play mode fits the 256×240 image to the terminal. Keys are held for 180 ms
 per press or repeat. Set a different duration with `r2nes play 250`.
-Leaving play mode releases the buttons and preserves the emulator state.
+When `r2au` is loaded, play mode opens a mono 44.1 kHz PCM stream.
+Leaving play mode releases the audio device and buttons and preserves the
+emulator state.
 
 ## Inspection
 
@@ -65,6 +69,12 @@ pri @nes.framebuffer!184320
 wtf /tmp/nes.rgb 184320 @nes.framebuffer
 ```
 
+The sound buffer `nes.audio` (`0x40000`) holds the latest 32768 bytes of
+signed little-endian 16-bit mono PCM. `r2nes status` reports the total
+bytes produced (`audio`) and the next write position (`audio_offset`).
+After the buffer wraps, read from that position to the end and then from
+the beginning to that position for chronological samples.
+
 ## Board and coverage
 
 The supplied flash resets to CPU `$EFD0` from flash `0x07EFD0` with
@@ -75,11 +85,13 @@ handles the board's RGB555 palette, 2bpp and 4bpp tiles, scrolling,
 sprites, and sprite/video DMA. It advances the PPU by scanline.
 
 Verified on the supplied 8 MiB dump through menu navigation and launching
-Pobble. Audio output, LCD serial transfers, and other VT graphics modes
-are outside this implementation. The emulator targets the raw flash
-layout of this board.
+Pobble, including music from both. The APU handles the two pulse channels,
+triangle, and noise used by this firmware. DMC samples, VT audio
+extensions, LCD serial transfers, and some VT graphics modes are pending.
+The emulator targets the raw flash layout of this board.
 
 References: [VT03 datasheet](https://www.vrt.com.tw/old_site/admin/upload/datasheet/VT03%20Data%20Sheet%20RevisionA6_ENG.pdf),
+[NES APU](https://www.nesdev.org/wiki/APU_registers),
 [NES 2.0 mapper 256](https://www.nesdev.org/wiki/NES_2.0_Mapper_256),
 [MAME VT OneBus reference](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/nes_vt_soc.cpp).
 
