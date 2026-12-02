@@ -249,7 +249,7 @@ static unsigned nes_instruction_cycles(Nes *nes, const NesInstruction *insn, con
 	return insn->cycles;
 }
 
-static bool nes_step(Nes *nes) {
+static bool nes_step(Nes *nes, RRegItem *pc_reg) {
 	REsil *esil = &nes->core->esil.esil;
 	RReg *reg = nes->core->anal->reg;
 	if (nes->stopped) {
@@ -264,7 +264,7 @@ static bool nes_step(Nes *nes) {
 		}
 		return false;
 	}
-	const ut16 pc = r_reg_getv (reg, "pc");
+	const ut16 pc = r_reg_get_value (reg, pc_reg);
 	const ut8 raw = nes_read (nes, pc);
 	const ut8 bytes[] = { nes_opcode (&nes->mapper, raw),
 		nes_read (nes, pc + 1), nes_read (nes, pc + 2) };
@@ -275,7 +275,7 @@ static bool nes_step(Nes *nes) {
 		return false;
 	}
 	const unsigned cycles = nes_instruction_cycles (nes, insn, bytes);
-	r_reg_setv (reg, "pc", (ut16)(pc + insn->size));
+	r_reg_set_value (reg, pc_reg, (ut16)(pc + insn->size));
 	esil->addr = pc;
 	r_esil_set_trap (esil, R_ANAL_TRAP_NONE, 0);
 	const bool ok = R_STR_ISEMPTY (insn->esil) || r_esil_parse (esil, insn->esil);
@@ -458,9 +458,14 @@ fail:
 
 static bool nes_run(Nes *nes, ut64 frames) {
 	RCons *cons = nes->core->cons;
+	RRegItem *pc = r_reg_get (nes->core->anal->reg, "pc", R_REG_TYPE_ALL);
+	if (!pc) {
+		R_LOG_ERROR ("Missing NES program counter register");
+		return false;
+	}
 	const ut64 end = nes->ppu.frames + frames;
 	while (nes->ppu.frames < end && !r_cons_is_breaked (cons)) {
-		if (!nes_step (nes)) {
+		if (!nes_step (nes, pc)) {
 			return false;
 		}
 	}
@@ -515,8 +520,13 @@ static RCmdResult nes_call(RCmdContext *ctx) {
 		if (!count || count > 1000000) {
 			R_LOG_ERROR ("Step count must be between 1 and 1000000");
 		} else {
+			RRegItem *pc = r_reg_get (core->anal->reg, "pc", R_REG_TYPE_ALL);
+			if (!pc) {
+				R_LOG_ERROR ("Missing NES program counter register");
+				return (RCmdResult) {0};
+			}
 			r_cons_break_push (ctx->cons, NULL, NULL);
-			while (count-- && !r_cons_is_breaked (ctx->cons) && nes_step (nes)) {
+			while (count-- && !r_cons_is_breaked (ctx->cons) && nes_step (nes, pc)) {
 			}
 			r_cons_break_pop (ctx->cons);
 		}
