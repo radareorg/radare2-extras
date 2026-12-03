@@ -17,6 +17,9 @@ $(PLUGIN): core_nes.c mapper.inc.c ppu.inc.c apu.inc.c audio.inc.c visual.inc.c
 
 PYTHON?=python3
 
+mrproper clean:
+	rm -f $(PLUGIN)
+
 test: $(PLUGIN)
 	R2="$(R2)" $(PYTHON) tests/test_rom.py "./$(PLUGIN)" "$(ROM)"
 
