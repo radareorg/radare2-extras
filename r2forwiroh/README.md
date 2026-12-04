@@ -6,7 +6,7 @@ client and a server. Rust owns the background networking, pairing and HTTP;
 a small C adapter uses `RCorePluginSession`, `.command` and `.call_ctx`.
 
 Requires current radare2 with the command context API, Rust 1.95+, a C compiler
-and pkg-config. The Forwiroh revision and Rust dependencies are pinned.
+and pkg-config. The build pins Forwiroh 0.3.0 and its Rust dependencies.
 
 ```sh
 make
@@ -33,8 +33,10 @@ r2fw qr
 `start` opens networking asynchronously. Wait for `transport.state` to become
 `running`. Network operations return `{"data":{"queued":JOB_ID}}`; retrieve
 their completion with `r2fw result JOB_ID`. A successful job has
-`data.reply.data`; a failed job has `data.reply.error`. `result` without an ID
-returns the most recent completion. Status includes the last 32 completions.
+`data.reply.data`. A failed job has `data.reply.error` and also includes
+`data.reply.error_code` when the error comes from Forwiroh's command API.
+`result` without an ID returns the most recent completion. Status includes the
+last 32 completions.
 The queue retains up to 16 jobs and 16 core requests, with 30-second I/O and
 core-response deadlines. Timed-out requests that have not started are discarded;
 an already executing r2 command can still finish and change the session.
@@ -54,6 +56,8 @@ r2fw serve
 Ctrl-C; networking continues afterwards. For interactive or GUI use, execute
 `r2fw poll` regularly on the thread/queue that owns the r2 session instead.
 An ordinary CLI prompt does not run that dispatcher while waiting for input.
+Check the `access` field in `pending` before approving a peer. It shows the
+proposed grant for the host's `r2` service.
 
 In the phone's Forwiroh app, forward an available local port to the host's `r2`
 service. Use `http://127.0.0.1:LOCAL_PORT` followed by `http_path` as the r2pipe
@@ -98,8 +102,15 @@ also tests that the peer's core dispatcher is being serviced.
 Use different state directories for simultaneous r2 instances: Forwiroh locks
 each identity directory. Saved peers survive restarts; invitations, tokens,
 tunnels, jobs and events do not. `r2fw stop` cancels requests and joins workers;
-plugin unload does the same. `start STATE_DIR local` uses loopback connections
-without Internet discovery or relays.
+plugin unload does the same. `r2fw start STATE_DIR local` uses loopback
+connections without Internet discovery or relays.
+
+Forwiroh 0.3.0 prefers the hybrid TLS key exchange `X25519MLKEM768` and
+allows older peers by default. Append `--require-hybrid` to `r2fw start`
+to require that group for pairing and forwarding. For example, use
+`r2fw start STATE_DIR local --require-hybrid` for loopback-only testing.
+`r2fw statusj` shows `transport.require_hybrid` and the negotiated
+`key_exchange_group` for each connected peer.
 
 ## Metadata sync
 

@@ -10,7 +10,8 @@ typedef struct {
 } R2Fw;
 
 static const char *help =
-	"r2fw start [state-dir] [local] Start networking; local disables Internet discovery/relays\n"
+	"r2fw start [state-dir] [local] [--require-hybrid]\n"
+	"                             Start networking with optional loopback-only mode and hybrid TLS enforcement\n"
 	"r2fw stop                    Cancel networking and join workers\n"
 	"r2fw status[j]               JSON transport, invitation, jobs and pending core requests\n"
 	"r2fw invite                  Rotate invitation and HTTP URL (expires in five minutes)\n"
@@ -101,14 +102,21 @@ static bool fw_remote(RCmdContext *ctx) {
 static bool fw_start(RCmdContext *ctx) {
 	RCorePluginSession *session = ctx->handler_user;
 	R2Fw *fw = session->data;
-	const char *path = r_cmdctx_arg (ctx, 1).a;
-	const char *mode = r_cmdctx_arg (ctx, 2).a;
-	if (fw->transport || r_sandbox_enable (false) || (mode && strcmp (mode, "local"))) {
-		R_LOG_ERROR ("Already started, sandboxed, or invalid mode");
+	size_t argc = r_cmdctx_argc (ctx);
+	bool require_hybrid = argc > 1 && !strcmp (r_cmdctx_arg (ctx, argc - 1).a, "--require-hybrid");
+	argc -= require_hybrid;
+	const char *path = argc > 1? r_cmdctx_arg (ctx, 1).a: NULL;
+	const char *mode = argc > 2? r_cmdctx_arg (ctx, 2).a: NULL;
+	if (argc > 3 || (mode && strcmp (mode, "local"))) {
+		R_LOG_ERROR ("Invalid arguments. Use r2fw?");
+		return false;
+	}
+	if (fw->transport || r_sandbox_enable (false)) {
+		R_LOG_ERROR ("Already started or sandboxed");
 		return false;
 	}
 	char *directory = path? strdup (path): r_xdg_datadir ("r2forwiroh");
-	fw->transport = directory? r2fw_new (directory, mode != NULL): NULL;
+	fw->transport = directory? r2fw_new_with_options (directory, mode != NULL, require_hybrid): NULL;
 	free (directory);
 	if (!fw->transport) {
 		return false;
@@ -161,7 +169,7 @@ static const struct {
 	size_t min, max;
 	bool (*run)(RCmdContext *ctx);
 } local_commands[] = {
-	{ "start", 1, 3, fw_start },
+	{ "start", 1, 4, fw_start },
 	{ "stop", 1, 1, fw_stop },
 	{ "poll", 1, 1, fw_run },
 	{ "serve", 1, 1, fw_run },
@@ -181,7 +189,7 @@ static RCmdResult fw_command(RCmdContext *ctx) {
 		r_cons_print (ctx->cons, help);
 		return (RCmdResult) { 0 };
 	}
-	if (argc > 3 || r_strs_len (ctx->subcmd)) {
+	if (argc > 4 || r_strs_len (ctx->subcmd)) {
 		goto invalid;
 	}
 	for (size_t i = 0; i < argc; i++) {
@@ -197,6 +205,9 @@ static RCmdResult fw_command(RCmdContext *ctx) {
 			}
 			return (RCmdResult) { .status = local_commands[i].run (ctx)? 0: 1 };
 		}
+	}
+	if (argc > 3) {
+		goto invalid;
 	}
 	return (RCmdResult) { .status = fw_remote (ctx)? 0: 1 };
 invalid:

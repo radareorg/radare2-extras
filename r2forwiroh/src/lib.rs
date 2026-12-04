@@ -1,10 +1,11 @@
 //! Background transport only. The host owns RCore and drains requests on its command thread.
 use anyhow::{Context, Result, bail, ensure};
-use forwiroh::{Node, TransportMode, control::Command, pairing::Invitation, store::Policy};
+use forwiroh::{CommandError, Forwiroh, Options, TransportMode, TunnelId, pairing};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     ffi::{CStr, CString, c_char},
+    net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -43,7 +44,7 @@ struct State {
     token: String,
     remote_token: String,
     remote_port: u16,
-    remote_tunnel: String,
+    remote_tunnel: Option<TunnelId>,
 }
 
 struct Shared {
@@ -68,7 +69,10 @@ fn bounded_push(queue: &mut VecDeque<Value>, value: Value) {
 fn outcome(result: Result<Value>) -> Value {
     match result {
         Ok(data) => json!({"data": data}),
-        Err(e) => json!({"error": e.to_string()}),
+        Err(e) => match e.downcast_ref::<CommandError>() {
+            Some(error) => json!({"error": error.to_string(), "error_code": error.code()}),
+            None => json!({"error": e.to_string()}),
+        },
     }
 }
 
@@ -171,39 +175,45 @@ impl Shared {
     }
 }
 
-async fn control(shared: Arc<Shared>, node: Arc<Node>, job: Value) -> Result<Value> {
+async fn cancel_invitation(shared: &Shared, node: &Forwiroh) -> Result<()> {
+    let id = shared.state.lock().unwrap().invite["id"]
+        .as_str()
+        .map(str::to_owned);
+    if let Some(id) = id {
+        node.command(json!({"op":"invite_cancel", "id":id})).await?;
+    }
+    Ok(())
+}
+
+async fn control(shared: Arc<Shared>, node: Arc<Forwiroh>, job: Value) -> Result<Value> {
     let op = job["op"].as_str().context("missing op")?.to_owned();
     match op.as_str() {
         "invite" => {
             // Serialize rotation: changing the token also invalidates old HTTP URLs.
-            let old = shared.state.lock().unwrap().invite["id"]
-                .as_str()
-                .map(str::to_owned);
-            if let Some(id) = old {
-                node.cancel_invitation(&id);
-            }
-            let invite = node.invitation()?;
-            let uri = invite.uri()?;
+            cancel_invitation(&shared, &node).await?;
+            let invite = node.invite_create().await?;
+            let token = pairing::Invitation::parse(&invite.uri)?.secret;
             let mut state = shared.state.lock().unwrap();
-            state.token = invite.secret;
-            state.invite = json!({"uri": uri, "id": invite.id, "expires": invite.expires,
+            state.token = token;
+            state.invite = json!({"uri": invite.uri, "id": invite.id, "expires": invite.expires,
                 "http_path": format!("/{}/", state.token)});
             Ok(state.invite.clone())
         }
         "cancel" => {
-            let token = forwiroh::pairing::random()?;
+            let token = pairing::random()?;
+            cancel_invitation(&shared, &node).await?;
             let mut state = shared.state.lock().unwrap();
-            if let Some(id) = state.invite["id"].as_str() {
-                node.cancel_invitation(id);
-            }
             state.invite = Value::Null;
             state.token = token;
             Ok(Value::Null)
         }
         "connect" => {
             let uri = job["uri"].as_str().context("missing uri")?;
-            let invite = Invitation::parse(uri)?;
-            let id = node.pair(uri, "r2forwiroh").await?;
+            let invite = pairing::Invitation::parse(uri)?;
+            let reply = node
+                .command(json!({"op":"pair", "uri":uri, "device":"r2forwiroh"}))
+                .await?;
+            let id = reply["id"].as_str().context("missing peer ID")?;
             shared.state.lock().unwrap().remote_token = invite.secret;
             Ok(json!({"peer": id}))
         }
@@ -217,38 +227,36 @@ async fn control(shared: Arc<Shared>, node: Arc<Node>, job: Value) -> Result<Val
                     || valid_token(&shared.state.lock().unwrap().remote_token),
                 "connect first or supply a token"
             );
-            let port = job["port"].as_u64().unwrap_or(0);
-            ensure!(port <= 65535, "invalid port");
+            let port = u16::try_from(job["port"].as_u64().unwrap_or(0)).context("invalid port")?;
             let id = node
-                .forward(peer, format!("127.0.0.1:{port}").parse()?, "r2".into())
+                .forward(peer, (Ipv4Addr::LOCALHOST, port).into(), "r2")
                 .await?;
-            let snapshot = node.snapshot();
-            let detail = snapshot["tunnels"]
-                .as_array()
-                .unwrap()
+            let snapshot = node.status().await?;
+            let tunnel = snapshot
+                .tunnels
                 .iter()
-                .find(|t| t["id"] == id)
-                .and_then(|t| t["detail"].as_str())
+                .find(|t| t.id == id)
                 .context("missing tunnel")?;
-            let local = detail
+            let local = tunnel
+                .detail
                 .split_whitespace()
                 .next()
                 .context("missing local address")?;
-            let port = local.parse::<std::net::SocketAddr>()?.port();
+            let port = local.parse::<SocketAddr>()?.port();
             let (old, url) = {
                 let mut state = shared.state.lock().unwrap();
                 if let Some(token) = job["token"].as_str() {
                     state.remote_token = token.to_owned();
                 }
                 state.remote_port = port;
-                let old = std::mem::replace(&mut state.remote_tunnel, id.clone());
+                let old = state.remote_tunnel.replace(id.clone());
                 (
                     old,
                     format!("http://127.0.0.1:{port}/{}/", state.remote_token),
                 )
             };
-            if !old.is_empty() {
-                node.command(Command::ForwardStop { id: old }).await?;
+            if let Some(old) = old {
+                node.forward_stop(&old).await?;
             }
             Ok(json!({"id": id, "url":url}))
         }
@@ -256,10 +264,10 @@ async fn control(shared: Arc<Shared>, node: Arc<Node>, job: Value) -> Result<Val
             let id = {
                 let mut state = shared.state.lock().unwrap();
                 state.remote_port = 0;
-                std::mem::take(&mut state.remote_tunnel)
+                state.remote_tunnel.take()
             };
-            if !id.is_empty() {
-                node.command(Command::ForwardStop { id }).await?;
+            if let Some(id) = id {
+                node.forward_stop(&id).await?;
             }
             Ok(Value::Null)
         }
@@ -300,10 +308,7 @@ async fn control(shared: Arc<Shared>, node: Arc<Node>, job: Value) -> Result<Val
                 }
             }
         }
-        _ => {
-            let (_, command) = Command::parse(job, |id| node.tunnel_kind(id))?;
-            node.command(command).await
-        }
+        _ => Ok(node.command(job).await?),
     }
 }
 
@@ -361,7 +366,7 @@ async fn exchange(
 ) -> Result<Vec<u8>> {
     ensure!(body.len() <= MAX_BODY, "body too large");
     timeout(IO_TIMEOUT, async {
-        let mut stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
         let header = format!("{method} /{token}{path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
         stream.write_all(header.as_bytes()).await?;
         stream.write_all(body).await?;
@@ -457,29 +462,26 @@ async fn run(
     path: PathBuf,
     mut controls: mpsc::Receiver<(u64, Value)>,
     mode: TransportMode,
+    require_hybrid: bool,
 ) -> Result<()> {
-    let node = tokio::select! {
+    let options = Options::default()
+        .transport(mode)
+        .require_hybrid(require_hybrid);
+    let node = Arc::new(tokio::select! {
         _ = shared.stop.cancelled() => return Ok(()),
-        node = Node::open(&path, "radare2", None, mode) => node?,
-    };
+        node = Forwiroh::open_with_options(&path, "radare2", options) => node?,
+    });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let policy = Policy {
-        restricted: true,
-        services: BTreeMap::from([("r2".into(), address.to_string())]),
-        ..Policy::default()
-    };
-    node.set_pairing_policy(policy.clone())?;
-    // Persisted peers must never retain an older, broader policy or a stale port.
-    for peer in node.snapshot()["peers"].as_array().unwrap() {
-        node.command(Command::PeerPolicy {
-            peer: peer["id"].as_str().unwrap().into(),
-            policy: policy.clone(),
-        })
+    let policy = json!({"restricted": true, "services": {"r2": address.to_string()}});
+    node.command(json!({"op":"pairing_policy", "policy":policy}))
         .await?;
+    // Persisted peers must never retain an older, broader policy or a stale port.
+    for peer in node.status().await?.peers {
+        node.command(json!({"op":"peer_policy", "peer":peer.id, "policy":policy}))
+            .await?;
     }
-    shared.state.lock().unwrap().token = forwiroh::pairing::random()?;
-    let mut events = node.subscribe();
+    shared.state.lock().unwrap().token = pairing::random()?;
     let mut jobs = JoinSet::new();
     let mut clients = JoinSet::new();
     let mut tick = tokio::time::interval(Duration::from_millis(200));
@@ -487,9 +489,10 @@ async fn run(
         tokio::select! {
             _ = shared.stop.cancelled() => break,
             _ = tick.tick() => {
-                let mut snapshot = node.snapshot();
+                let mut snapshot = node.command(json!({"op":"status"})).await?;
                 snapshot["state"] = json!("running");
                 snapshot["http_address"] = json!(address.to_string());
+                snapshot["require_hybrid"] = json!(require_hybrid);
                 shared.state.lock().unwrap().status = snapshot;
             }
             Some((id, job)) = controls.recv() => {
@@ -507,8 +510,8 @@ async fn run(
                     });
                 }
             }
-            event = events.recv() => {
-                if let Ok(event) = event { bounded_push(&mut shared.state.lock().unwrap().events, event); }
+            Some(event) = node.next_event() => {
+                bounded_push(&mut shared.state.lock().unwrap().events, event);
             }
             accepted = listener.accept(), if clients.len() < MAX_PENDING => {
                 let (stream, _) = accepted?;
@@ -523,7 +526,7 @@ async fn run(
     while jobs.join_next().await.is_some() {}
     while clients.join_next().await.is_some() {}
     shared.state.lock().unwrap().pending.clear();
-    node.shutdown().await;
+    node.close().await;
     Ok(())
 }
 
@@ -584,6 +587,17 @@ pub unsafe extern "C" fn r2fw_command(
 /// `path` must be a valid UTF-8 C string. The returned handle belongs to the caller.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn r2fw_new(path: *const c_char, local_only: bool) -> *mut Handle {
+    unsafe { r2fw_new_with_options(path, local_only, false) }
+}
+
+/// # Safety
+/// `path` must be a valid UTF-8 C string. The returned handle belongs to the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn r2fw_new_with_options(
+    path: *const c_char,
+    local_only: bool,
+    require_hybrid: bool,
+) -> *mut Handle {
     if path.is_null() {
         return std::ptr::null_mut();
     }
@@ -616,7 +630,7 @@ pub unsafe extern "C" fn r2fw_new(path: *const c_char, local_only: bool) -> *mut
                     } else {
                         TransportMode::Automatic
                     };
-                    runtime.block_on(run(state.clone(), path, rx, mode))
+                    runtime.block_on(run(state.clone(), path, rx, mode, require_hybrid))
                 });
             state.state.lock().unwrap().status = match result {
                 Ok(()) => json!({"state":"stopped"}),
