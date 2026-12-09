@@ -498,7 +498,14 @@ export function r2jadxFindMethod(target: string, context: R2JadxContext, level =
 		return undefined;
 	}
 	const { location, range } = match;
-	const method = readClassFile(location.file).methods.get(location.header);
+	let method = readClassFile(location.file).methods.get(location.header);
+	if (!method) {
+		// Optimized output can omit empty constructors, anonymous classes and inlined methods.
+		const fallback = findLocation(ensureJson(target, "fallback"), context);
+		if (fallback?.header === location.header) {
+			method = readClassFile(fallback.file).methods.get(fallback.header);
+		}
+	}
 	return method && { method, ...range };
 }
 
@@ -672,6 +679,8 @@ function ensureJson(target: string, level: string): string {
 		const options = [ "--show-bad-code" ];
 		if (level === "ll") {
 			options.push("-m", "simple");
+		} else if (level === "fallback") {
+			options.push("-m", "fallback", "--no-inline-anonymous", "--no-inline-methods");
 		}
 		const output = runJadx(target, outdir, "json", options);
 		try {
