@@ -34,14 +34,21 @@ Usage: pdw [*adjo]  # zword decompiler plugin (alias: pd:w)
 | pd:w   # Decompile the function at the current offset with zword
 | pd:w*  # Decompiled code is returned to r2 as comments
 | pd:wa  # Side by side two column disasm and decompilation
-| pd:wd  # Dump the raw JSON answer of zword
+| pd:wd  # Dump the raw JSON reply of a single zword call
 | pd:wj  # Dump the decompiled function as JSON annotated code
 | pd:wo  # Decompile the current function side by side with offsets
 ```
 
 `pdw` decompiles the function that contains the current offset. When r2 has
-analyzed a function there, its start address is used; otherwise zword finds
-the containing function on its own, so no analysis is needed.
+analyzed a function there, zword decompiles from r2's function start
+(`--assume-entry`) and skips building its own function index. Otherwise zword
+finds the containing function on its own, so no analysis is needed.
+
+The first time zword sees a binary without an r2 function at the offset, it
+may need several calls to prepare its function index. `pdw` retries and shows
+the progress; press ^C to stop, and the next `pdw` resumes where it left off.
+Output is only printed once every page of the function has been read, so a
+failure never produces a truncated decompilation.
 
 Use zword as the default decompiler for `pdc`, visual mode and iaito:
 

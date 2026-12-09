@@ -37,13 +37,19 @@ typedef enum {
 	MODE_DISASM,
 	MODE_JSON,
 	MODE_COMMENTS,
-	MODE_RAW,
 } DecompileMode;
+
+typedef struct {
+	char *file;
+	char *store;
+	ut64 addr;
+	st64 shift;
+	bool assume_entry;
+} ZwordTarget;
 
 typedef struct {
 	RCodeMeta *code;
 	RStrBuf *text;
-	RStrBuf *raw;
 	st64 shift;
 	size_t hl_end;
 } ZwordResult;
@@ -53,7 +59,7 @@ static RCoreHelpMessage help_msg_pdw = {
 	"pd:w", "", "# Decompile the function at the current offset with zword",
 	"pd:w*", "", "# Decompiled code is returned to r2 as comments",
 	"pd:wa", "", "# Side by side two column disasm and decompilation",
-	"pd:wd", "", "# Dump the raw JSON answer of zword",
+	"pd:wd", "", "# Dump the raw JSON reply of a single zword call",
 	"pd:wj", "", "# Dump the decompiled function as JSON annotated code",
 	"pd:wo", "", "# Decompile the current function side by side with offsets",
 	NULL
@@ -222,12 +228,37 @@ static char *zword_store(RCore *core) {
 	return path;
 }
 
-static char *zword_run(RCore *core, const char *file, const char *store, ut64 addr, ut64 offset, bool assume_entry) {
+static bool zword_target(RCore *core, ZwordTarget *t) {
+	RBinFile *bf = r_bin_cur (core->bin);
+	if (!bf || R_STR_ISEMPTY (bf->file) || !r_file_exists (bf->file)) {
+		R_LOG_ERROR ("zword needs the binary to be loaded from a file on disk");
+		return false;
+	}
+	t->store = zword_store (core);
+	if (!t->store) {
+		return false;
+	}
+	t->file = r_file_abspath (bf->file);
+	RBinObject *bo = r_bin_cur_object (core->bin);
+	t->shift = bo? bo->baddr_shift: 0;
+	RAnalFunction *fcn = r_anal_get_fcn_in (core->anal, core->addr, R_ANAL_FCN_TYPE_NULL);
+	// trust the r2 function start, otherwise let zword find the containing function
+	t->assume_entry = fcn != NULL;
+	t->addr = (fcn? fcn->addr: core->addr) - t->shift;
+	return true;
+}
+
+static void zword_target_fini(ZwordTarget *t) {
+	free (t->file);
+	free (t->store);
+}
+
+static char *zword_run(RCore *core, const ZwordTarget *t, ut64 offset) {
 	char *bin = r_str_escape_sh (r_config_get (core->config, "zword.bin"));
-	char *efile = r_str_escape_sh (file);
-	char *estore = r_str_escape_sh (store);
+	char *efile = r_str_escape_sh (t->file);
+	char *estore = r_str_escape_sh (t->store);
 	char *cmd = r_str_newf ("\"%s\" decompile \"%s\" 0x%" PFMT64x " --evidence --offset %" PFMT64u " --store \"%s\"%s",
-		bin, efile, addr, offset, estore, assume_entry? " --assume-entry": "");
+		bin, efile, t->addr, offset, estore, t->assume_entry? " --assume-entry": "");
 	free (bin);
 	free (efile);
 	free (estore);
@@ -244,34 +275,32 @@ static char *zword_run(RCore *core, const char *file, const char *store, ut64 ad
 	return out;
 }
 
-static bool zword_decompile(RCore *core, ZwordResult *res) {
-	RBinFile *bf = r_bin_cur (core->bin);
-	if (!bf || R_STR_ISEMPTY (bf->file) || !r_file_exists (bf->file)) {
-		R_LOG_ERROR ("zword needs the binary to be loaded from a file on disk");
-		return false;
+static double json_progress(const RJson *json) {
+	const RJson *progress = r_json_get (r_json_get (json, "preparing"), "progress");
+	if (!progress) {
+		return 0;
 	}
-	RBinObject *bo = r_bin_cur_object (core->bin);
-	res->shift = bo? bo->baddr_shift: 0;
-	RAnalFunction *fcn = r_anal_get_fcn_in (core->anal, core->addr, R_ANAL_FCN_TYPE_NULL);
-	const ut64 addr = (fcn? fcn->addr: core->addr) - res->shift;
-	char *file = r_file_abspath (bf->file);
-	char *store = zword_store (core);
-	if (!store) {
-		free (file);
-		return false;
-	}
+	return (progress->type == R_JSON_DOUBLE)? progress->num.dbl_value: (double)json_int (progress);
+}
+
+static bool zword_decompile(RCore *core, const ZwordTarget *t, ZwordResult *res) {
 	bool ok = false;
-	bool assume_entry = false;
 	int preparing = 0;
 	int pages = 0;
 	ut64 offset = 0;
-	while (pages < ZWORD_MAX_PAGES) {
-		char *out = zword_run (core, file, store, addr, offset, assume_entry);
-		if (!out) {
+	r_cons_break_push (core->cons, NULL, NULL);
+	for (;;) {
+		if (r_cons_is_breaked (core->cons)) {
+			R_LOG_WARN ("Interrupted, run pdw again to resume");
 			break;
 		}
-		if (res->raw) {
-			r_strbuf_append (res->raw, out);
+		if (pages >= ZWORD_MAX_PAGES) {
+			R_LOG_ERROR ("zword returned more than %d pages", ZWORD_MAX_PAGES);
+			break;
+		}
+		char *out = zword_run (core, t, offset);
+		if (!out) {
+			break;
 		}
 		RJson *json = r_json_parsedup (out);
 		free (out);
@@ -281,18 +310,13 @@ static bool zword_decompile(RCore *core, ZwordResult *res) {
 		}
 		const char *status = r_json_get_str (json, "status");
 		if (status && !strcmp (status, "preparing")) {
+			const double progress = json_progress (json);
 			r_json_free (json);
 			if (++preparing > ZWORD_MAX_PREPARE) {
-				R_LOG_ERROR ("zword is still preparing the function index, try again later");
+				R_LOG_ERROR ("zword is still preparing the function index (%d%%), run pdw again to resume", (int)(progress * 100));
 				break;
 			}
-			R_LOG_INFO ("zword is preparing the function index");
-			continue;
-		}
-		if (status && !strcmp (status, "not_found") && fcn && !assume_entry && !offset) {
-			// zword did not discover this function, trust the r2 function start
-			r_json_free (json);
-			assume_entry = true;
+			R_LOG_INFO ("zword is preparing the function index (%d%%), press ^C to stop", (int)(progress * 100));
 			continue;
 		}
 		if (!status || (strcmp (status, "complete") && strcmp (status, "partial"))) {
@@ -308,40 +332,59 @@ static bool zword_decompile(RCore *core, ZwordResult *res) {
 				add_line (res, line);
 			}
 		}
-		ok = true;
 		pages++;
 		const RJson *next = r_json_get (json, "next_offset");
-		const bool more = next && next->type == R_JSON_INTEGER && next->num.u_value > offset;
-		if (more) {
-			offset = next->num.u_value;
-		}
+		const bool last = !next || next->type == R_JSON_NULL;
+		const ut64 next_offset = (next && next->type == R_JSON_INTEGER)? next->num.u_value: 0;
 		r_json_free (json);
-		if (!more) {
+		if (last) {
+			ok = true;
 			break;
 		}
+		if (next_offset <= offset) {
+			R_LOG_ERROR ("zword returned an invalid next page offset");
+			break;
+		}
+		offset = next_offset;
 	}
-	free (store);
-	free (file);
+	r_cons_break_pop (core->cons);
 	return ok;
 }
 
+static void zword_raw(RCore *core) {
+	ZwordTarget t = { 0 };
+	char *out = zword_target (core, &t)? zword_run (core, &t, 0): NULL;
+	const bool ok = out != NULL;
+	if (ok) {
+		r_cons_print (core->cons, out);
+		if (!r_str_endswith (out, "\n")) {
+			r_cons_newline (core->cons);
+		}
+		free (out);
+	}
+	zword_target_fini (&t);
+	r_core_return_code (core, ok? 0: 1);
+}
+
 static void zword_cmd(RCore *core, DecompileMode mode) {
+	ZwordTarget t = { 0 };
+	if (!zword_target (core, &t)) {
+		r_core_return_code (core, 1);
+		return;
+	}
 	ZwordResult res = {
 		.code = r_codemeta_new (""),
 		.text = r_strbuf_new (""),
-		.raw = (mode == MODE_RAW)? r_strbuf_new (""): NULL,
+		.shift = t.shift,
 	};
-	const bool ok = zword_decompile (core, &res);
+	const bool ok = zword_decompile (core, &t, &res);
+	zword_target_fini (&t);
 	free (res.code->code);
 	res.code->code = r_strbuf_drain (res.text);
 	if (ok) {
 		RVecCodeMetaOffset *offsets = NULL;
 		char *s = NULL;
 		switch (mode) {
-		case MODE_RAW:
-			s = r_strbuf_drain (res.raw);
-			res.raw = NULL;
-			break;
 		case MODE_JSON:
 			s = r_codemeta_print_json (res.code);
 			break;
@@ -363,13 +406,12 @@ static void zword_cmd(RCore *core, DecompileMode mode) {
 		RVecCodeMetaOffset_free (offsets);
 		if (s) {
 			r_cons_print (core->cons, s);
-			if (mode == MODE_JSON || mode == MODE_RAW) {
+			if (mode == MODE_JSON) {
 				r_cons_newline (core->cons);
 			}
 			free (s);
 		}
 	}
-	r_strbuf_free (res.raw);
 	r_codemeta_free (res.code);
 	r_core_return_code (core, ok? 0: 1);
 }
@@ -386,7 +428,7 @@ static void zword_subcmd(RCore *core, const char *input) {
 		zword_cmd (core, MODE_DISASM);
 		break;
 	case 'd':
-		zword_cmd (core, MODE_RAW);
+		zword_raw (core);
 		break;
 	case 'j':
 		zword_cmd (core, MODE_JSON);
