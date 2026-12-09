@@ -73,7 +73,21 @@ interface R2JadxClassFile {
 }
 
 const DEX_CODE_HEADER_SIZE = 16;
+const methodIndexes = new Map<string, R2JadxMethodIndex>();
+const classFiles = new Map<string, R2JadxClassFile>();
 const r2jadxImportCache = new WeakMap<JadxClass, string[]>();
+
+function cacheEntry<T>(cache: Map<string, T>, key: string, value: T, limit: number): T {
+	cache.delete(key);
+	cache.set(key, value);
+	if (cache.size > limit) {
+		const oldest = cache.keys().next();
+		if (!oldest.done) {
+			cache.delete(oldest.value);
+		}
+	}
+	return value;
+}
 
 function r2jadxClassOffset(data: JadxClass): number {
 	const offsets = (data.methods || []).map(r2jadxMethodStart).filter((offset) => Number.isFinite(offset));
@@ -390,6 +404,10 @@ function r2jadxXrefLines(target: string, classes: JadxClass[], context: R2JadxCo
 }
 
 function readMethodIndex(target: string): R2JadxMethodIndex {
+	const cached = methodIndexes.get(target);
+	if (cached) {
+		return cacheEntry(methodIndexes, target, cached, 4);
+	}
 	const sources = pathJoin(target, "sources");
 	const mapping = JSON.parse(readFile(pathJoin(sources, "mapping.json"))) as R2JadxMapping;
 	const methods: R2JadxMethodLocation[] = [];
@@ -408,7 +426,7 @@ function readMethodIndex(target: string): R2JadxMethodIndex {
 		}
 	}
 	methods.sort((a, b) => a.header - b.header);
-	return { methods, files: Array.from(files) };
+	return cacheEntry(methodIndexes, target, { methods, files: Array.from(files) }, 4);
 }
 
 function methodIndexAt(methods: R2JadxMethodLocation[], offset: number): number {
@@ -426,6 +444,10 @@ function methodIndexAt(methods: R2JadxMethodLocation[], offset: number): number 
 }
 
 function readClassFile(fileName: string): R2JadxClassFile {
+	const cached = classFiles.get(fileName);
+	if (cached) {
+		return cacheEntry(classFiles, fileName, cached, 64);
+	}
 	const root = JSON.parse(readFile(fileName)) as JadxClass;
 	const classes: JadxClass[] = [];
 	const methods = new Map<number, JadxMethod>();
@@ -440,7 +462,7 @@ function readClassFile(fileName: string): R2JadxClassFile {
 		}
 	}
 	add(root);
-	return { classes, methods };
+	return cacheEntry(classFiles, fileName, { classes, methods }, 64);
 }
 
 export function r2jadxMethodStart(method: JadxMethod): number {
@@ -693,7 +715,7 @@ function ensureJson(target: string, level: string): string {
 }
 
 function readJavaSources(target: string): string {
-	const outdir = ensureJson(target, "hl");
+	const outdir = pathJoin(dex2path(target), "hl");
 	const dir = pathJoin(outdir, "sources");
 	let files = walkSync(dir, "*.java");
 	if (!files.length) {
@@ -724,6 +746,16 @@ export function r2jadxClearCache(target: string): void {
 	const outdir = dex2path(target);
 	if (r2syscmd("rm -rf -- " + shellQuote(outdir)) !== 0) {
 		throw new Error("Cannot clear cache " + outdir);
+	}
+	for (const path of methodIndexes.keys()) {
+		if (path.startsWith(outdir + "/")) {
+			methodIndexes.delete(path);
+		}
+	}
+	for (const path of classFiles.keys()) {
+		if (path.startsWith(outdir + "/")) {
+			classFiles.delete(path);
+		}
 	}
 }
 
