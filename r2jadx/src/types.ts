@@ -29,13 +29,22 @@ export interface JadxClass {
 }
 
 export interface R2Info {
-	core: {
+	core?: {
 		file: string;
+		format?: string;
+		size: number;
 	};
+	bin?: { baddr: number };
 }
 
 export interface R2JadxContext {
 	offset: number;
-	functionName: string;
-	packageName?: string;
+	base: number;
+	size: number;
+}
+
+export interface R2JadxCodeLine {
+	str: string;
+	offset?: number;
+	declaration?: true;
 }

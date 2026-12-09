@@ -9,16 +9,11 @@ export function r2jadxDisplayLine(line: string): string {
 	return r2jadxConfig.indent ? line : line.trim();
 }
 
-export function r2jadxDisplayPrefix(addr: number): string {
-	return r2jadxConfig.addr ? toPaddedHexString(addr, 8) + "  " : "";
-}
-
-export function r2jadxDisplayUnknownPrefix(): string {
-	return r2jadxConfig.addr ? " ".repeat(12) : "";
-}
-
 export function r2jadxDisplayAddressLine(addr: number | undefined, line: string): string {
-	const prefix = addr === undefined ? r2jadxDisplayUnknownPrefix() : r2jadxDisplayPrefix(addr);
+	if (!r2jadxConfig.addr) {
+		return line;
+	}
+	const prefix = addr === undefined || !Number.isFinite(addr) ? " ".repeat(12) : toPaddedHexString(addr, 8) + "  ";
 	return prefix + line;
 }
 
@@ -27,49 +22,20 @@ export function r2jadxIndentLine(line: string, level: number): string {
 	if (code.length === 0) {
 		return "";
 	}
-	return " ".repeat(level * 4) + code;
+	return r2jadxConfig.indent ? " ".repeat(level * 4) + code : code;
 }
 
-function r2jadxEscapeQuotedArg(value: string): string {
-	return value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
-}
+const JAVA_TOKENS = /^0x[\da-f]+(?=\s+\|)|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\/\/.*|\/\*[\s\S]*?\*\/|\b(?:0x[\da-fA-F]+|\d+)\b|\b(?:abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|final|finally|float|for|if|implements|import|instanceof|int|interface|long|native|new|null|package|private|protected|public|return|short|static|super|switch|synchronized|this|throw|throws|try|void|volatile|while|true|false)\b/gm;
 
-function r2jadxColorCode(line: string): string {
-	const leadingMatch = line.match(/^\s*/);
-	const leading = leadingMatch ? leadingMatch[0] : "";
-	const code = line.substring(leading.length);
-	if (code.length === 0) {
-		return line;
-	}
-	const colored = r2cmd("?e \"" + r2jadxEscapeQuotedArg(code) + "\"~:))");
-	return leading + colored.replace(/\n$/, "");
-}
-
-function r2jadxColorLine(line: string): string {
-	const addressMatch = line.match(/^(0x[0-9a-fA-F]+\s+)(.*)$/);
-	if (addressMatch) {
-		return addressMatch[1] + r2jadxColorCode(addressMatch[2]);
-	}
-	return r2jadxColorCode(line);
-}
-
-function r2jadxShouldColor(mode: string): boolean {
-	switch (mode) {
-	case "a":
-	case "cat":
-	case "d":
-	case "dc":
-	case "all":
-	case "ahl":
-	case "s":
-		return r2jadxConfig.color;
-	}
-	return false;
-}
-
-export function r2jadxFormatOutput(output: string, mode: string): string {
-	if (!r2jadxShouldColor(mode)) {
+export function r2jadxFormatOutput(output: string): string {
+	if (!output || !r2jadxConfig.color || Number(r2cmd("e scr.color")) === 0) {
 		return output;
 	}
-	return output.split("\n").map(r2jadxColorLine).join("\n");
+	return output.replace(JAVA_TOKENS, (token, index: number) => {
+		if (token.startsWith("0x") && (index === 0 || output[index - 1] === "\n")) {
+			return token;
+		}
+		const color = token.startsWith("/") ? 90 : /^["']/.test(token) ? 33 : /^\d/.test(token) ? 32 : 36;
+		return "\x1b[" + color + "m" + token + "\x1b[0m";
+	});
 }

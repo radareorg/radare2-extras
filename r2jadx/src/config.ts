@@ -1,4 +1,4 @@
-import { r2log } from "./r2api";
+import { r2error, r2log } from "./r2api";
 
 export interface R2JadxConfig {
 	alias: boolean;
@@ -20,28 +20,45 @@ export const r2jadxConfig: R2JadxConfig = {
 };
 
 export const R2JADX_HELP = `Usage: r2jadx [-mode]
-Setup: e cmd.pdc=pd:j
-Alias: pd:j, pd:jo
+Setup: e cmd.pdc=pd:j  (pd:j? lists the pdc commands)
+Alias: j-<mode>
  -C   = clear jadx cache directory for the current DEX
  -a   = show decompilation of all the classes
  -ahl = all high level decompilation
  -all = all low level decompilation
+ -cat = alias for -a
  -ci  = list current class imports
  -cn  = show current classname
  -d   = decompile current function
  -d*  = import current function decompilation as comments
+ -da  = show current function with Dalvik disassembly
  -dc  = decompile current class
  -dc* = import current class decompilation as comments
- -dj  = decompile current function as json
+ -dj  = decompile current function as annotated JSON
+ -do  = show current function with instruction addresses
  -e   = display or change plugin config
- -hl  = high level decompilation
+ -hl  = show high-level decompilation of current function
  -i   = list all imports
- -ll  = low level decompilation
+ -ll  = show low-level decompilation of current function
  -p   = show current package
  -pi  = list current package imports
  -pl  = list all packages
  -s   = search decompiled code for text
  -x   = show xrefs to current function or class`;
+
+export const R2JADX_PDC_HELP = `Usage: pd:j[abcjlot*?]
+Setup: e cmd.pdc=pd:j
+ pd:j         decompile the current DEX method
+ pd:j*        emit CCu commands for the current method
+ pd:j=        alias for pd:ja
+ pd:ja        show addresses and Dalvik disassembly beside Java
+ pd:jb        show mapped Java statements for the current analyzed block
+ pd:jc        show Java source for the current class
+ pd:jj        emit annotated JSON and iaito-compatible lines
+ pd:jjb       emit annotated JSON for the method body, for block consumers
+ pd:jl [rows] show addressed Java from the current seek across methods
+ pd:jo        show Java with instruction addresses
+ pd:jt        dump JADX's method JSON for debugging`;
 
 function parseBoolean(value: string): boolean | undefined {
 	switch (value.toLowerCase()) {
@@ -65,7 +82,7 @@ function boolConfigHandler(key: keyof R2JadxConfig): R2JadxConfigHandler {
 		set: (value: string): boolean => {
 			const parsed = parseBoolean(value);
 			if (parsed === undefined) {
-				console.error("Invalid boolean value: " + value);
+				r2error("Invalid boolean value: " + value);
 				return false;
 			}
 			r2jadxConfig[key] = parsed;
@@ -75,8 +92,8 @@ function boolConfigHandler(key: keyof R2JadxConfig): R2JadxConfigHandler {
 }
 
 const r2jadxConfigHandlers: Record<string, R2JadxConfigHandler> = {
-	"alias": boolConfigHandler("alias"),
 	"addr": boolConfigHandler("addr"),
+	"alias": boolConfigHandler("alias"),
 	"color": boolConfigHandler("color"),
 	"indent": boolConfigHandler("indent"),
 };
@@ -103,11 +120,11 @@ export function r2jadxListConfig(): void {
 
 export function r2jadxEvalConfig(arg: string): void {
 	const eqIndex = arg.indexOf("=");
-	const key = eqIndex === -1 ? arg : arg.slice(0, eqIndex);
-	const value = eqIndex === -1 ? undefined : arg.slice(eqIndex + 1);
+	const key = (eqIndex === -1 ? arg : arg.slice(0, eqIndex)).trim();
+	const value = eqIndex === -1 ? undefined : arg.slice(eqIndex + 1).trim();
 	const handler = r2jadxConfigHandlers[key];
-	if (!handler) {
-		console.error("Unknown config key: " + key);
+	if (!Object.prototype.hasOwnProperty.call(r2jadxConfigHandlers, key)) {
+		r2error("Unknown config key: " + key);
 		return;
 	}
 	if (value === "?") {
@@ -119,14 +136,4 @@ export function r2jadxEvalConfig(arg: string): void {
 		return;
 	}
 	handler.set(value);
-}
-
-export function r2jadxWithAddr(addr: boolean, cb: () => string | undefined): string | undefined {
-	const savedAddr = r2jadxConfig.addr;
-	r2jadxConfig.addr = addr;
-	try {
-		return cb();
-	} finally {
-		r2jadxConfig.addr = savedAddr;
-	}
 }

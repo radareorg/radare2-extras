@@ -1,124 +1,225 @@
-import type { R2Info, R2JadxContext } from "./types";
+import type { R2Info, R2JadxCodeLine, R2JadxContext } from "./types";
 import {
 	R2JADX_HELP,
+	R2JADX_PDC_HELP,
 	r2jadxConfig,
 	r2jadxEvalConfig,
 	r2jadxIsHelpArg,
 	r2jadxListConfig,
-	r2jadxWithAddr,
 } from "./config";
-import { r2cmd, r2cmdj, r2log, r2plugin, r2unload } from "./r2api";
-import { r2jadxDecompile, r2jadxEnsureDecompiled } from "./jadx";
+import { r2cmd, r2cmdj, r2error, r2log, r2plugin, r2unload } from "./r2api";
+import {
+	r2jadxClearCache,
+	r2jadxDecompile,
+	r2jadxFindMethod,
+	r2jadxLinearMethods,
+	r2jadxSearchClasses,
+} from "./jadx";
 import { r2jadxFormatOutput } from "./format";
-import { dex2path, nospace, pathJoin, runCmd } from "./util";
+import { r2jadxCommentCommands, r2jadxDisassembly, r2jadxJson, r2jadxMethodLines, r2jadxText } from "./method";
+import { toPaddedHexString } from "./util";
 import { r2jadxSearch } from "./search";
 
-function r2jadxClearCache(target: string): void {
-	runCmd([ "rm", "-rf", nospace(dex2path(target)) ]);
+const pluginModes = new Set([ "C", "a", "ahl", "all", "cat", "ci", "cn", "dc", "dc*", "hl", "i", "ll", "p", "pi", "pl", "s", "x" ]);
+const pdcModes = new Set([ "", "*", "=", "a", "b", "c", "j", "jb", "l", "o", "t" ]);
+
+function currentDex(): { file: string, context: R2JadxContext } {
+	const { core, bin } = r2cmdj<R2Info>("ij");
+	if (!core?.file || (core.format ? core.format !== "dex" : !core.file.endsWith(".dex"))) {
+		throw new Error("Open a local DEX file to use r2jadx");
+	}
+	const base = bin?.baddr && r2cmd("e io.va").trim() !== "false" ? bin.baddr : 0;
+	return { file: core.file, context: { base, size: core.size, offset: parseInt(r2cmd("s")) - base } };
 }
 
-export function r2jadxMain(argv: string[]): string | undefined {
-	const firstArg = argv[0] || "";
-	if (r2jadxIsHelpArg(firstArg)) {
-		r2log(R2JADX_HELP);
-		return undefined;
+function printOutput(output: string, color = false): void {
+	if (output.length > 0) {
+		r2log(color ? r2jadxFormatOutput(output.replace(/\n$/, "")) : output.replace(/\n$/, ""));
 	}
-	if (firstArg === "-e") {
-		const configArg = argv.slice(1).join(" ").trim();
-		if (configArg.length > 0) {
-			r2jadxEvalConfig(configArg);
+}
+
+function r2jadxLinear(file: string, context: R2JadxContext, arg: string): string {
+	if (arg && !/^(?:\d+|0x[\da-f]+)$/i.test(arg)) {
+		throw new Error("Usage: pd:jl [rows]");
+	}
+	const rows = Number(arg) || parseInt(r2cmd("?v $r")) || 24;
+	const lines: R2JadxCodeLine[] = [];
+	for (const { method, start, end } of r2jadxLinearMethods(file, context)) {
+		const body = r2jadxMethodLines(method, start, context.base, end);
+		if (context.offset > start) {
+			const seek = context.base + context.offset;
+			let next = Infinity;
+			let previous = context.base + start;
+			for (const { offset } of body) {
+				if (offset !== undefined) {
+					if (offset >= seek) {
+						next = Math.min(next, offset);
+					} else {
+						previous = Math.max(previous, offset);
+					}
+				}
+			}
+			const address = Number.isFinite(next) ? next : previous;
+			body.splice(0, body.findIndex(({ offset }) => offset === address));
+		}
+		if (lines.length > 0) {
+			lines.push({ str: "" });
+		}
+		for (const line of body.slice(0, rows - lines.length)) {
+			lines.push(line);
+		}
+		if (lines.length >= rows) {
+			break;
+		}
+	}
+	return r2jadxText(lines, true);
+}
+
+function r2jadxPd(mode: string, arg = "", applyComments = false): void {
+	if (!pdcModes.has(mode) || (arg && mode !== "l")) {
+		r2log(R2JADX_PDC_HELP);
+		return;
+	}
+	try {
+		const { file, context } = currentDex();
+		if (mode === "c") {
+			printOutput(r2jadxDecompile(file, "dc", context), true);
+			return;
+		}
+		if (mode === "l") {
+			printOutput(r2jadxLinear(file, context, arg), true);
+			return;
+		}
+		const match = r2jadxFindMethod(file, context);
+		if (!match) {
+			throw new Error("No JADX method at " + toPaddedHexString(context.offset + context.base, 8));
+		}
+		const { method, start, end } = match;
+		const lines = r2jadxMethodLines(method, start, context.base, end, mode === "b" || mode === "jb");
+		switch (mode) {
+		case "*": {
+			const commands = r2jadxCommentCommands(lines);
+			if (applyComments) {
+				commands.forEach(r2cmd);
+			} else {
+				printOutput(commands.join("\n"));
+			}
+			break;
+		}
+		case "=":
+		case "a":
+			printOutput(r2jadxDisassembly(lines, start + context.base, end + context.base), true);
+			break;
+		case "b": {
+			const seek = context.offset + context.base;
+			const blocks = r2cmdj<Array<{ addr: number, size: number }>>("afbj");
+			const block = blocks?.find(({ addr, size }) => seek >= addr && seek < addr + size);
+			if (!block) {
+				throw new Error("No analyzed basic block at " + toPaddedHexString(seek, 8));
+			}
+			printOutput(r2jadxText(lines.filter(({ offset }) =>
+				offset !== undefined && offset >= block.addr && offset < block.addr + block.size), false), true);
+			break;
+		}
+		case "j":
+		case "jb":
+			r2log(r2jadxJson(lines));
+			break;
+		case "t":
+			r2log(JSON.stringify(method, null, 2));
+			break;
+		default:
+			printOutput(r2jadxText(lines, mode === "o" || r2jadxConfig.addr), true);
+			break;
+		}
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		if (mode === "j" || mode === "jb") {
+			r2log(r2jadxJson([], message));
+		} else {
+			r2error(message);
+		}
+	}
+}
+
+function r2jadxMain(args: string): void {
+	const [ first ] = args.split(/\s+/, 1);
+	const arg = args.slice(first.length).trim();
+	if (r2jadxIsHelpArg(first)) {
+		r2log(R2JADX_HELP);
+		return;
+	}
+	if (first === "-e") {
+		if (arg) {
+			r2jadxEvalConfig(arg);
 		} else {
 			r2jadxListConfig();
 		}
-		return undefined;
+		return;
 	}
-	try {
-		const info = r2cmdj<R2Info>("ij");
-		const fileName = info.core.file;
-		if (!fileName) {
-			throw new Error("Cannot find function");
-		}
-		if (!fileName.endsWith(".dex")) {
-			throw new Error("Sorry, this is not a DEX file");
-		}
-		const context: R2JadxContext = {
-			offset: parseInt(r2cmd("s")),
-			functionName: r2cmd("afn.").trim(),
-		};
-		let mode = "all";
-		if (firstArg[0] === "-") {
-			mode = firstArg.substring(1);
-		}
-		if (mode === "C") {
-			r2jadxClearCache(fileName);
-			return undefined;
-		}
-		const searchText = argv.slice(1).join(" ").trim();
-		if (mode === "s") {
-			if (searchText.length === 0) {
-				r2log("Usage: r2jadx -s text");
-				return undefined;
-			}
-			const res = r2jadxSearch(pathJoin(r2jadxEnsureDecompiled(fileName, "s"), "hl"), searchText);
-			r2log(r2jadxFormatOutput(res, mode));
-			return res;
-		}
-		const res = r2jadxDecompile(fileName, mode, context);
-		if (mode.endsWith("*")) {
-			for (const line of res.split("\n")) {
-				if (line.trim().length > 0) {
-					r2cmd(line);
-				}
-			}
-		} else if (mode.endsWith("j")) {
-			r2log(res);
-		} else {
-			r2log(r2jadxFormatOutput(res, mode));
-		}
-		return res;
-	} catch (e) {
-		const error = e as { output?: { toString: () => string } };
-		console.error("Oops", e, error.output ? error.output.toString() : "");
-		throw e;
+	switch (first) {
+	case "-d": return r2jadxPd("");
+	case "-d*": return r2jadxPd("*", "", true);
+	case "-da": return r2jadxPd("a");
+	case "-dj": return r2jadxPd("j");
+	case "-do": return r2jadxPd("o");
 	}
-}
-
-function r2jadxPdCommand(cmd: string): void {
-	const flags = cmd.substring(4).trim();
-	if (flags.indexOf("?") !== -1) {
+	const mode = first.slice(1);
+	if (!first.startsWith("-") || !pluginModes.has(mode)) {
 		r2log(R2JADX_HELP);
 		return;
 	}
-	if (flags.indexOf("j") !== -1) {
-		r2jadxMain([ "-dj" ]);
+	if (mode === "s" && !arg) {
+		r2log("Usage: r2jadx -s text");
 		return;
 	}
-	if (flags.indexOf("*") !== -1) {
-		r2jadxMain([ "-d*" ]);
-		return;
+	try {
+		const { file, context } = currentDex();
+		if (mode === "C") {
+			r2jadxClearCache(file);
+		} else if (mode === "s") {
+			printOutput(r2jadxSearch(r2jadxSearchClasses(file), arg, context.base), true);
+		} else {
+			const output = r2jadxDecompile(file, mode, context);
+			if (mode === "dc*") {
+				output.split("\n").filter(Boolean).forEach(r2cmd);
+			} else {
+				printOutput(output, [ "a", "ahl", "all", "cat", "dc", "hl", "ll" ].includes(mode));
+			}
+		}
+	} catch (error) {
+		r2error(error instanceof Error ? error.message : String(error));
 	}
-	if (flags.indexOf("=") !== -1 || flags.indexOf("a") !== -1) {
-		r2jadxMain([ "-a" ]);
-		return;
-	}
-	r2jadxWithAddr(flags.indexOf("o") !== -1, () => r2jadxMain([ "-d" ]));
 }
 
 export function r2jadxBegin(): void {
 	r2unload("core", "r2jadx");
 	r2plugin("core", function() {
 		function coreCall(cmd: string): boolean {
-			const r2jadxCmd = r2jadxConfig.alias && cmd.startsWith("j-") ? "r2jadx" + cmd.substring(1) : cmd;
-			if (r2jadxCmd.startsWith("r2jadx")) {
-				const argv = r2jadxCmd.replace(/^r2jadx(?=-)/, "r2jadx ").substring(6).trim().split(" ");
-				r2jadxMain(argv);
+			const alias = r2jadxConfig.alias && cmd.startsWith("j-");
+			if (alias) {
+				r2jadxMain(cmd.slice(1).trim());
 				return true;
 			}
-			if (cmd.startsWith("pd:j")) {
-				r2jadxPdCommand(cmd);
-				return true;
+			const match = /^(pd:j|r2jadx)([^\s]*)(?:\s+(.*))?$/.exec(cmd.trim());
+			if (!match) {
+				return false;
 			}
-			return false;
+			const [, command, suffix, arg = "" ] = match;
+			if (command === "pd:j") {
+				r2jadxPd(suffix, arg);
+			} else if (suffix === "?") {
+				r2log(R2JADX_HELP + "\n\n" + R2JADX_PDC_HELP);
+			} else if (suffix.startsWith("-") || (!suffix && arg)) {
+				r2jadxMain((suffix + " " + arg).trim());
+			} else if (!suffix && r2cmd("e cmd.pdc").trim() !== "r2jadx") {
+				r2log(R2JADX_HELP);
+			} else if (pdcModes.has(suffix) || suffix.endsWith("?")) {
+				r2jadxPd(suffix, arg);
+			} else {
+				return false;
+			}
+			return true;
 		}
 		return {
 			name: "r2jadx",
