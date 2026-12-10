@@ -10,7 +10,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 anyhow = "1"
-forwiroh = { git = "https://github.com/trufae/forwiroh", rev = "83df321d10195ba6efe764c6df219697c31054ad" }
+forwiroh = { git = "https://github.com/trufae/forwiroh", rev = "0838db65f1fd4692b76ba95437a8e4daf53ee888" }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }

@@ -819,8 +819,8 @@ dependencies = [
 
 [[package]]
 name = "forwiroh"
-version = "0.3.0"
-source = "git+https://github.com/trufae/forwiroh?rev=83df321d10195ba6efe764c6df219697c31054ad#83df321d10195ba6efe764c6df219697c31054ad"
+version = "0.3.1"
+source = "git+https://github.com/trufae/forwiroh?rev=0838db65f1fd4692b76ba95437a8e4daf53ee888#0838db65f1fd4692b76ba95437a8e4daf53ee888"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

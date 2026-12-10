@@ -6,7 +6,7 @@ client and a server. Rust owns the background networking, pairing and HTTP;
 a small C adapter uses `RCorePluginSession`, `.command` and `.call_ctx`.
 
 Requires current radare2 with the command context API, Rust 1.95+, a C compiler
-and pkg-config. The build pins Forwiroh 0.3.0 and its Rust dependencies.
+and pkg-config. The build pins Forwiroh 0.3.1 and its Rust dependencies.
 
 ```sh
 make
@@ -105,7 +105,7 @@ tunnels, jobs and events do not. `r2fw stop` cancels requests and joins workers;
 plugin unload does the same. `r2fw start STATE_DIR local` uses loopback
 connections without Internet discovery or relays.
 
-Forwiroh 0.3.0 prefers the hybrid TLS key exchange `X25519MLKEM768` and
+Forwiroh 0.3.1 prefers the hybrid TLS key exchange `X25519MLKEM768` and
 allows older peers by default. Append `--require-hybrid` to `r2fw start`
 to require that group for pairing and forwarding. For example, use
 `r2fw start STATE_DIR local --require-hybrid` for loopback-only testing.
