@@ -2,9 +2,6 @@
 
 #include <r_core.h>
 #include <r_codemeta.h>
-#if R2__UNIX__
-#include <sys/stat.h>
-#endif
 
 #define ZWORD_MAX_PAGES 256
 #define ZWORD_MAX_PREPARE 30
@@ -213,24 +210,18 @@ static char *zword_store(RCore *core) {
 		R_LOG_ERROR ("zword.store is not set");
 		return NULL;
 	}
-	char *path = r_file_abspath (store);
-	if (!r_file_is_directory (path)) {
-		if (!r_sys_mkdirp (path)) {
-			R_LOG_ERROR ("Cannot create the zword store at %s", path);
-			free (path);
-			return NULL;
-		}
-#if R2__UNIX__
-		// zword refuses stores that other users can read
-		chmod (path, 0700);
-#endif
-	}
-	return path;
+	// zword creates a missing store itself, readable only by the user
+	return r_file_abspath (store);
 }
 
 static bool zword_target(RCore *core, ZwordTarget *t) {
+	if (!r_sandbox_check (R_SANDBOX_GRAIN_EXEC)) {
+		R_LOG_ERROR ("pdw runs zword, allow it with the exec sandbox grain (e cfg.sandbox.grain)");
+		return false;
+	}
 	RBinFile *bf = r_bin_cur (core->bin);
-	if (!bf || R_STR_ISEMPTY (bf->file) || !r_file_exists (bf->file)) {
+	// zword reads the file, so the sandbox path rules for r2 do not apply here
+	if (!bf || R_STR_ISEMPTY (bf->file) || !r_file_is_regular (bf->file)) {
 		R_LOG_ERROR ("zword needs the binary to be loaded from a file on disk");
 		return false;
 	}
