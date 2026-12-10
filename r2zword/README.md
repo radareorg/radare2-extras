@@ -64,7 +64,21 @@ e cmd.pdc=pdw
 | `zword.store` | `~/.cache/radare2/zword` | Directory where zword keeps its analysis store |
 
 zword imports a copy of every analyzed binary into its store and requires that
-directory to be private to the user. The plugin creates it with mode 0700.
+directory to be private to the user. zword creates a missing store with mode
+0700 itself.
+
+## Sandbox
+
+`pdw` runs the zword executable, so with `cfg.sandbox` enabled it needs the
+`exec` grain. zword reads the binary and the store itself, so no file or disk
+permissions are needed:
+
+```
+e cfg.sandbox.grain=exec
+e cfg.sandbox=true
+```
+
+With r2mcp's shell client, start the session with `r2cli -d pdw -g exec,socket`.
 
 ## Limitations
 
