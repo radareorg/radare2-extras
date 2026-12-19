@@ -3,6 +3,10 @@
 #ifndef HEXAGON_H
 #define HEXAGON_H
 
+#include <r_th.h>
+
+extern R_TH_LOCAL ut32 constant_extender;
+
 typedef enum {
 	HEX_NOPRED, // no conditional execution
 	HEX_PRED_TRUE, // if (Pd) ...

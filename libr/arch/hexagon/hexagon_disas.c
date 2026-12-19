@@ -7,8 +7,6 @@
 #include "hexagon.h"
 #include "hexagon_insn.h"
 
-extern ut32 constant_extender;
-
 int hexagon_disasm_instruction(ut32 hi_u32, HexInsn *hi, ut32 addr) {
 	// DUPLEXES
 	if (((hi_u32 >> 14) & 0x3) == 0) {
