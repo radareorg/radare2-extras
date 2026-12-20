@@ -29,9 +29,15 @@ physical **A**, **B**, **C** buttons. Press **m** to toggle mute; the status
 line shows `mute=on` or `mute=off`. Muting stops queued playback immediately
 and stays set when leaving and resuming play. Press **q** or Ctrl-C to leave
 play mode.
-The emulator runs at the 32,768 Hz oscillator rate. Kitty keyboard event
-support enables simultaneous holds and independent releases. Other terminals
-hold each press for 500 ms; `r2tama play 200` changes that fallback duration.
+
+Each play session starts at **1×** (32,768 Hz). Press **+** or **=** to double
+the speed, **-** to halve it, and **0** to return to 1×. The status line
+shows the selected speed from 0.25× to 8×. Speaker playback pauses outside
+1× and resumes at 1× unless muted. Timed button holds use real time.
+
+Kitty keyboard event support enables simultaneous holds and independent
+releases. Other terminals hold each press for 500 ms. Use `r2tama play 200`
+to change that fallback duration.
 Enhanced quit keys exit on release, so their release sequence is consumed
 before returning to r2's prompt. The terminal, cursor and keyboard protocol
 are restored on exit. The display fits the terminal using braille cells and

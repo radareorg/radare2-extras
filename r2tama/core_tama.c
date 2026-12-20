@@ -610,10 +610,10 @@ static void tama_visual_draw(RCoreTama *tama, const TamaInput *input) {
 	int cols = r_cons_get_size (cons, &rows);
 	char *screen = tama_screen_fit (tama, R_MAX (1, cols), R_MAX (1, rows - 4));
 	r_cons_gotoxy (cons, 0, 0);
-	r_cons_print (cons, "r2tama  A=a B=s C=d  m=mute  q=quit\x1b[K\n");
+	r_cons_print (cons, "r2tama  A=a B=s C=d  -/+ speed  0=1x  m=mute  q=quit\x1b[K\n");
 	r_cons_print (cons, screen);
-	r_cons_printf (cons, "\x1b[Kicons=%02x pc=%04"PFMT64x" time=%.2fs mute=%s\n\x1b[Kinput=%s (%"PFMT64u" ms)\n",
-		tama->icons, tama_reg (tama, "pc"), (double)tama->ticks / TAMA_HZ, tama->muted? "on": "off",
+	r_cons_printf (cons, "\x1b[Kicons=%02x pc=%04"PFMT64x" time=%.2fs speed=%gx mute=%s\n\x1b[Kinput=%s (%"PFMT64u" ms)\n",
+		tama->icons, tama_reg (tama, "pc"), (double)tama->ticks / TAMA_HZ, input->speed_quarters / 4.0, tama->muted? "on": "off",
 		input->event_types? "press/release": "timed", input->hold_us / 1000);
 	r_cons_visual_flush (cons);
 	free (screen);
@@ -645,24 +645,35 @@ static void tama_visual(RCoreTama *tama, ut32 hold_ms) {
 	r_cons_flush (cons);
 	r_cons_clear (cons);
 	r_cons_break_push (cons, NULL, NULL);
-	TamaInput input = { .hold_us = (ut64)hold_ms * 1000 };
-	ut64 start = r_time_now_mono ();
+	ut8 speed = 4;
+	TamaInput input = { .hold_us = (ut64)hold_ms * 1000, .speed_quarters = speed };
+	ut64 start = r_time_now_mono () - 20000; // Initial audio lead.
 	ut64 start_ticks = tama->ticks;
 	ut64 next_render = 0;
 	while (!r_cons_is_breaked (cons) && tama_visual_input (tama, &input)) {
-		if (muted != tama->muted) {
+		ut64 now = r_time_now_mono ();
+		bool changed = speed != input.speed_quarters;
+		if (changed) {
+			// Apply the new rate only to future ticks.
+			start = now;
+			start_ticks = tama->ticks;
+			speed = input.speed_quarters;
+			tama_audio_stop (tama);
+			tama_audio_flush (tama);
+			tama->audio_consumed = tama->audio_produced;
+		}
+		if (changed || muted != tama->muted) {
 			muted = tama->muted;
-			audio = !muted && tama_audio_start (tama);
+			audio = speed == 4 && tama_audio_start (tama);
 		}
 		if (audio) {
 			tama_audio_submit (tama, false);
 		}
-		ut64 now = r_time_now_mono ();
 		if (now >= next_render) {
 			tama_visual_draw (tama, &input);
 			next_render = now + 33333;
 		}
-		ut64 target = (now - start + 20000) * TAMA_HZ / 1000000;
+		ut64 target = (now - start) * (TAMA_HZ / 4) * speed / 1000000;
 		if (tama->ticks - start_ticks >= target) {
 			r_sys_usleep (1000);
 			continue;
@@ -699,6 +710,7 @@ static char *tama_cmd(RCore *core, const char *command) {
 			"| r2tama                initialize/reset P1/P2 hardware and E0C62 ESIL\n"
 			"| r2tama-               release hardware, maps, flags and hooks\n"
 			"| r2tama play [hold-ms]  boot/play: a=A s=B d=C m=mute q=quit (default hold 500 ms)\n"
+			"|                       - slower, + faster (0.25x to 8x), 0 normal\n"
 			"| r2tama screen         render the LCD matrix and eight fixed pictograms\n"
 			"| r2tama keys N         held buttons: A=1 B=2 C=4 tap=8 (0 releases)\n"
 			"| r2tama status         CPU clocks, OSC1 ticks, PC, interrupts, icons, PCM\n"

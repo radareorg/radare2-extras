@@ -4,6 +4,7 @@ typedef struct {
 	ut64 release[8];
 	ut64 hold_us;
 	ut32 quit_key;
+	ut8 speed_quarters;
 	ut8 held;
 	ut8 escape;
 	ut8 sequence_length;
@@ -32,8 +33,23 @@ static bool tama_input_event(TamaInput *input, ut32 key, ut32 modifiers, ut32 ev
 		}
 		return false;
 	}
-	if ((key == 'm' || key == 'M') && event == 1 && !(modifiers & (2 | 4 | 8))) {
-		input->toggle_mute = !input->toggle_mute;
+	if (event == 1 && !(modifiers & (2 | 4 | 8))) {
+		switch (key) {
+		case 'm':
+		case 'M':
+			input->toggle_mute = !input->toggle_mute;
+			break;
+		case '+':
+		case '=':
+			input->speed_quarters = R_MIN (32, input->speed_quarters * 2);
+			break;
+		case '-':
+			input->speed_quarters = R_MAX (1, input->speed_quarters / 2);
+			break;
+		case '0':
+			input->speed_quarters = 4;
+			break;
+		}
 	}
 	ut8 mask = tama_visual_key (key);
 	ut64 now = r_time_now_mono ();

@@ -18,7 +18,7 @@ EXT = subprocess.check_output([R2, "-H", "R2_LIBEXT"], text=True).strip()
 PLUGIN = ROOT / f"core_tama.{EXT}"
 
 
-def run(file, events=(), installed=False, duration=0.35):
+def run(file, events=(), installed=False, duration=0.35, expected=None):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     previous = termios.tcgetattr(slave)
@@ -71,8 +71,11 @@ def run(file, events=(), installed=False, duration=0.35):
         assert termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO) == previous[3] & (termios.ICANON | termios.ECHO)
         match = re.search(r"ticks=(\d+)", output)
         elapsed = int(match[1]) / 32768 if match else float(re.findall(r"time=([0-9.]+)s", output)[-1])
-        assert elapsed >= duration * 0.7, output[-2500:]
-        assert elapsed < (duration + 1) * 1.4, "play ran unpaced"
+        if expected is None:
+            assert elapsed >= duration * 0.7, output[-2500:]
+            assert elapsed < (duration + 1) * 1.4, "play ran unpaced"
+        else:
+            assert abs(elapsed - expected) < 0.12, (elapsed, expected)
         return output
     finally:
         if proc.poll() is None:
@@ -97,6 +100,16 @@ with tempfile.TemporaryDirectory(prefix="r2tama-visual-") as folder:
     out = run(mock, [(0.02, b"\x1b[?11u"), (0.05, b"\x1b[97;1:1u\x1b[115;1:1u")])
     assert "[9]" in out, out[-2500:]
 
+    out = run(mock, [(0.05, b"+")], duration=0.55, expected=1.07)
+    assert "speed=2x" in out
+    out = run(mock, [(0.05, b"---")], duration=0.55, expected=0.195)
+    assert "speed=0.25x" in out
+    out = run(mock, [(0.05, b"===="), (0.15, b"0")], duration=0.5)
+    assert "speed=8x" in out and "speed=1x" in out.split("speed=8x")[-1]
+    out = run(mock, [(0.05, b"\x1b[61;2:1u\x1b[61;2:2u\x1b[61;2:3u"),
+                     (0.25, b"--"), (0.65, b"0")], duration=0.95, expected=0.97)
+    assert "speed=2x" in out and "speed=0.5x" in out
+
     out = run(mock, [(0.05, b"m")])
     assert "muted=1" in out and "mute=on" in out, out[-2500:]
     out = run(mock, [(0.05, b"m"), (0.15, b"m")])
@@ -110,4 +123,4 @@ for name in ("p1", "p2"):
               [(0.15, b"m"), (0.5, b"m"), (0.8, b"m")],
               installed=True, duration=2.0)
     assert "mute=on" in out and "mute=off" in out, out[-2500:]
-print("PTY: installed P1/P2 launch, pacing, A/B/C, simultaneous holds, independent releases, mute toggling and terminal restoration passed")
+print("PTY: installed P1/P2 launch, pacing, speed controls, A/B/C, simultaneous holds, independent releases, mute toggling and terminal restoration passed")
