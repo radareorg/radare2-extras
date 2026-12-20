@@ -29,6 +29,10 @@ static bool gamegear_input_event(GameGearInput *input, ut32 key, ut32 modifiers,
 	if (event != 3 && (key == 'q' || key == 3 || key == 4 || ((modifiers & 4) && (key == 'c' || key == 'd')))) {
 		return false;
 	}
+	if (key == 'P' && event == 1) {
+		input->rotate--;
+		return true;
+	}
 	if (key == 'p' && event == 1) {
 		input->rotate++;
 		return true;
