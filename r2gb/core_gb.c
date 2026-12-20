@@ -805,9 +805,36 @@ static bool gameboy_command(REsil *esil, const char *cmd, ut64 addr, ut64 value)
 	return core->num->value;
 }
 
+static const char *const renderers[] = { "pri", "prim", "prib", "pric", "pria", "prig" };
+
+static int gameboy_renderer_index(const char *name) {
+	int i;
+	for (i = 0; i < R_ARRAY_SIZE (renderers); i++) {
+		if (!strcmp (name, renderers[i])) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static bool gameboy_renderer_config(void *user, void *data) {
+	RConfigNode *node = data;
+	if (gameboy_renderer_index (node->value) < 0) {
+		R_LOG_ERROR ("gb.renderer must be pri, prim, prib, pric, pria or prig");
+		return false;
+	}
+	return true;
+}
+
 static int gameboy_image_mode(RCoreGameBoy *gb) {
-	int color = r_config_get_i (gb->core->config, "scr.color");
-	return color >= 3? 'r': color == 2? '2': color == 1? 'A': 'a';
+	RConfig *config = gb->core->config;
+	const char *renderer = r_config_get (config, "gb.renderer");
+	int color = r_config_get_i (config, "scr.color");
+	int mode = renderer[3];
+	if (!color) {
+		return mode == 'b'? 'B': 'a';
+	}
+	return mode? mode: color >= 3? 'r': color == 2? '2': 'A';
 }
 
 static char *gameboy_screen(RCoreGameBoy *gb) {
@@ -861,22 +888,34 @@ static ut8 gameboy_filtered_pixel(const ut8 *pixels, int x, int y, int width, in
 	return (sum + weight / 2) / weight;
 }
 
-static char *gameboy_braille(RCoreGameBoy *gb, ut8 *pixels, int cols, int rows) {
-	int width = R_MIN (cols, 80) * 2;
-	int height = R_MIN (rows, 36) * 4;
+static char *gameboy_scaled(RCoreGameBoy *gb, ut8 *pixels, int cols, int rows, int mode, bool auto_braille) {
+	int scale = (auto_braille || mode == 'b' || mode == 'B' || mode == 'm')? 2: 1;
+	int width = R_MIN (cols, 160 / scale) * scale;
+	int height = R_MIN (rows, 72 / scale) * 2 * scale;
 	if (width * 144 < height * 160) {
 		height = width * 144 / 160;
 	} else {
 		width = height * 160 / 144;
 	}
-	width = R_MAX (2, width & ~1);
-	height = R_MAX (4, height & ~3);
+	width = R_MAX (scale, width / scale * scale);
+	height = R_MAX (2 * scale, height / (2 * scale) * (2 * scale));
+	if (!auto_braille && width == 160 && height == 144) {
+		return r_cons_image (pixels, GB_FRAME_SIZE, 160, mode, 3);
+	}
 	ut8 *scaled = pixels + GB_FRAME_SIZE;
 	int x, y;
 	for (y = 0; y < height; y++) {
 		for (x = 0; x < width; x++) {
-			scaled[y * width + x] = gameboy_filtered_pixel (pixels, x, y, width, height);
+			ut8 shade = gameboy_filtered_pixel (pixels, x, y, width, height);
+			if (auto_braille) {
+				scaled[y * width + x] = shade;
+			} else {
+				memset (scaled + (y * width + x) * 3, shade, 3);
+			}
 		}
+	}
+	if (!auto_braille) {
+		return r_cons_image (scaled, width * height * 3, width, mode, 3);
 	}
 	static const int dots[8] = { _BR00, _BR01, _BR10, _BR11, _BR20, _BR21, _BR30, _BR31 };
 	bool color = r_config_get_i (gb->core->config, "scr.color") > 0;
@@ -926,6 +965,7 @@ static bool gameboy_visual_draw(RCoreGameBoy *gb, ut8 *pixels, const GameBoyInpu
 	if (cols < 1 || rows < 3) {
 		return true;
 	}
+	const char *renderer = r_config_get (gb->core->config, "gb.renderer");
 	char *screen;
 	if (cols >= 160 && rows >= 74) {
 		screen = gameboy_screen (gb);
@@ -933,13 +973,13 @@ static bool gameboy_visual_draw(RCoreGameBoy *gb, ut8 *pixels, const GameBoyInpu
 		if (r_io_fd_read_at (gb->io, gb->frame_fd, 0, pixels, GB_FRAME_SIZE) != GB_FRAME_SIZE) {
 			return false;
 		}
-		screen = gameboy_braille (gb, pixels, cols, rows - 2);
+		screen = gameboy_scaled (gb, pixels, cols, rows - 2, gameboy_image_mode (gb), !strcmp (renderer, "pri"));
 	}
 	if (!screen) {
 		return false;
 	}
 	r_cons_gotoxy (cons, 1, 1);
-	r_cons_println (cons, "r2gb | hjkl arrows | a/s A/B | D/F Select/Start | q quit");
+	r_cons_printf (cons, "r2gb | hjkl arrows | a/s A/B | D/F Select/Start | p/P %s | q quit\n", renderer);
 	r_cons_print (cons, screen);
 	r_cons_printf (cons, "frames=%"PFMT64u" cycles=%"PFMT64u" input=%s", gb->frames, gb->cycles, input->event_types? "press/release": "timed");
 	if (!input->event_types) {
@@ -996,6 +1036,15 @@ static void gameboy_visual(RCoreGameBoy *gb, ut32 hold_ms) {
 	bool audio_ready = false;
 	bool failed = false;
 	while (!r_cons_is_breaked (cons) && gameboy_visual_input (gb, &input)) {
+		if (input.rotate) {
+			const int count = R_ARRAY_SIZE (renderers);
+			int index = gameboy_renderer_index (r_config_get (core->config, "gb.renderer"));
+			index = (index + input.rotate % count + count) % count;
+			r_config_set (core->config, "gb.renderer", renderers[index]);
+			input.rotate = 0;
+			r_cons_clear (cons);
+			next_render = 0;
+		}
 		if (audio) {
 			gameboy_audio_flush (gb);
 			if (!audio_ready && gb->audio_produced - gb->audio_consumed >= 8192) {
@@ -1067,7 +1116,8 @@ static char *gameboy_cmd(RCore *core, const char *cmd) {
 			"| r2gb          initialize Game Boy peripherals (DMG, ROM/MBC1)\n"
 			"| r2gb-         release peripherals and restore the previous IO bank\n"
 			"| r2gb keys N   held buttons: right=1 left=2 up=4 down=8 A=16 B=32 select=64 start=128\n"
-			"| r2gb screen   render the 160x144 framebuffer using scr.color\n"
+			"| r2gb screen   render the 160x144 framebuffer using gb.renderer and scr.color\n"
+			"| e gb.renderer=pri  p/P cycle forward/back through pri, prim, prib, pric, pria, prig during play\n"
 			"| r2gb audio    play pending stereo PCM through r2au (audio- stops playback)\n"
 			"| r2gb play [hold-ms] play with hjkl, a/s, D/F, q; legacy key hold defaults to 500 ms\n"
 			"| e gb.usleep=16000 maximum frame-deadline sleep in microseconds (0 disables sleeping)\n"
@@ -1171,13 +1221,16 @@ static bool gameboy_core_init(RCorePluginSession *session) {
 	r_config_lock (config, false);
 	RConfigNode *node = r_config_set_i_cb (config, "gb.usleep", 16000, gameboy_sleep_config);
 	r_config_desc (config, "gb.usleep", "Maximum sleep in microseconds while waiting for the next emulated frame (0 busy-waits)");
+	RConfigNode *renderer = r_config_set_cb (config, "gb.renderer", "pri", gameboy_renderer_config);
+	r_config_desc (config, "gb.renderer", "Framebuffer renderer (pri, prim, prib, pric, pria, prig)");
 	r_config_lock (config, locked);
-	return node != NULL;
+	return node && renderer;
 }
 
 static bool gameboy_core_fini(RCorePluginSession *session) {
 	RCore *core = session->core;
 	r_config_rm (core->config, "gb.usleep");
+	r_config_rm (core->config, "gb.renderer");
 	if (core->esil.esil.libstore) {
 		r_esil_plugin_del (&core->esil.esil, "gameboy");
 	}

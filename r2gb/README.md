@@ -107,19 +107,26 @@ r2gb play
 
 This initializes the cartridge if needed, continuously executes ESIL, renders
 the display, streams sound through r2au when available, and polls the keyboard
-without waiting for a keypress. A terminal
+without waiting for a keypress. In the default `pri` mode, a terminal
 of at least 160 columns and 74 rows uses the exact native half-block image
 from `r2gb screen`. Smaller terminals use braille cells (two by four pixels)
 to retain more detail: 80 columns and 38 rows can show every original pixel
 position. Smaller windows use area-filtered scaling rather than dropping
 individual pixels. The view adjusts when the terminal is resized.
 
-| Key | Button |
+| Key | Action |
 | --- | --- |
 | `h`, `j`, `k`, `l` | Left, Down, Up, Right |
 | `a`, `s` | A, B |
 | `D`, `F` | Select, Start |
+| `p` / `P` | Next / previous print mode |
 | `q` | Leave play mode |
+
+The header shows the current mode. Both keys wrap around the list of
+`pri` (automatic), `prim` (mosaic), `prib` (Braille), `pric` (color ASCII),
+`pria` (ASCII), and `prig` (grayscale). Set a mode directly with
+`e gb.renderer=prim`. Play and `r2gb screen` share the choice for the session.
+With `scr.color=0`, explicit modes use monochrome Braille or plain ASCII.
 
 `d`/`D` and `f`/`F` select Select and Start. Visual mode requests the Kitty
 [keyboard event protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/),
@@ -222,9 +229,9 @@ Use the plugin command to display the screen at its native width:
 r2gb screen
 ```
 
-It reads the framebuffer directly, uses `scr.color`, and always renders
+It reads the framebuffer directly, uses `gb.renderer` and `scr.color`, and always renders
 160 pixels per row, independently of `hex.cols` and the current seek.
-With color enabled, an upper half-block character displays two vertical
+With the default `pri` and color enabled, an upper half-block character displays two vertical
 pixels per terminal cell. The image occupies 160 columns and 72 rows.
 Use a terminal at least 160 columns wide to avoid line wrapping.
 

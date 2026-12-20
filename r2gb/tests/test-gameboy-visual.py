@@ -35,7 +35,7 @@ def visual(key, columns=80, rows=24, pattern=False, duration=0.02, events=(), sl
         ]
     commands += [
         "r2gb play", "?e VISUAL_DONE", "pxj 2 @0xc000",
-        "r2gb status", "e esil.maxbacksteps", "q!",
+        "r2gb status", "e gb.renderer", "e esil.maxbacksteps", "q!",
     ]
     process = subprocess.Popen(
         [R2, "-N", "-q", "-i", PLUGIN, "-e", "scr.interactive=true", "-e",
@@ -141,6 +141,18 @@ def test_pixels():
     print("Native pixels, full-resolution braille, and filtered small-screen output: OK")
 
 
+def test_renderers():
+    shifted = "\x1b[112;2:1u\x1b[112;2:2u\x1b[112;2:3u"
+    for keys, mode in [("p", "prim"), ("P", "prig"), ("PP", "pria"),
+                       ("pp", "prib"), ("ppp", "pric"), (shifted, "prig")]:
+        output = visual(keys, pattern=True, duration=0.15)
+        assert f"p/P {mode} |" in output, output[-2000:]
+        assert mode in output.split("VISUAL_DONE", 1)[1], output[-2000:]
+    output = visual("P", duration=0.3, events=((0.15, "p"),))
+    assert "p/P prig |" in output and "p/P pri |" in output.split("p/P prig |")[-1]
+    print("Forward and reverse renderer rotation, wraparound, and session settings: OK")
+
+
 def test_frame_pacing():
     times = []
     for sleep_us in (0, 16000, 1000000):
@@ -157,5 +169,6 @@ def test_frame_pacing():
 if __name__ == "__main__":
     test_keys()
     test_pixels()
+    test_renderers()
     test_held_buttons()
     test_frame_pacing()

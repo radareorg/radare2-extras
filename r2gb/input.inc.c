@@ -3,6 +3,7 @@
 typedef struct {
 	ut64 release[8];
 	ut64 hold_us;
+	int rotate;
 	ut8 held;
 	ut8 escape;
 	ut8 sequence_length;
@@ -29,6 +30,10 @@ static ut8 gameboy_visual_key(int key) {
 static bool gameboy_input_event(GameBoyInput *input, ut32 key, ut32 modifiers, ut32 event, bool enhanced) {
 	if (event != 3 && (key == 'q' || key == 3 || key == 4 || ((modifiers & 4) && (key == 'c' || key == 'd')))) {
 		return false;
+	}
+	if (event == 1 && (key == 'p' || key == 'P')) {
+		input->rotate += (key == 'P' || (modifiers & 1))? -1: 1;
+		return true;
 	}
 	ut8 mask = gameboy_visual_key (key);
 	ut64 now = r_time_now_mono ();
