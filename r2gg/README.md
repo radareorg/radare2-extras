@@ -41,6 +41,7 @@ It starts directly at ROM address zero, skipping the firmware.
 | `h`, `j`, `k`, `l` | Left, Down, Up, Right |
 | `a`, `s` | Button 1, Button 2 |
 | `f` or `F` | Start |
+| `p` | Cycle framebuffer renderers |
 | `q` or Ctrl-C | Leave play mode |
 
 Columns needs Start at the title, mode selection, and game settings screens.
@@ -53,7 +54,15 @@ and ESIL step-back configuration are restored on exit.
 Set `scr.color=3` for RGB terminal output. The native half-block display
 uses 160 columns and 72 rows, plus two status rows. Smaller terminals use
 an area-averaged color image fitted to the available space. The view adapts
-to resizing. `scr.color=0` uses an ASCII preview.
+to resizing.
+
+Press `p` to cycle through `pri` (default half blocks), `prim` (mosaic),
+`prib` (Braille), `pric` (color ASCII), `pria` (ASCII), and `prig` (grayscale).
+The header shows the current choice. Set it directly with `e gg.renderer=prim`.
+Both play mode and `r2gg screen` keep using that choice for the session.
+Mosaic and Braille fit the full frame in 80 columns and 36 rows, plus two
+status rows during play. With `scr.color=0`, Braille stays monochrome and
+the other modes use plain ASCII.
 
 Play mode paces execution to the console's frame clock. Once the next frame's
 CPU budget is complete, it waits for that frame's wall-clock deadline instead
@@ -134,7 +143,7 @@ pri @gg.framebuffer!69120
 wtf /tmp/gg.rgb 69120 @gg.framebuffer
 ```
 
-`r2gg screen` always uses the native width and respects `scr.color`.
+`r2gg screen` renders all 160×144 RGB pixels without scaling.
 `pri`, `prig`, and `pris` can display the mapped pixels through the ordinary
 radare2 image commands.
 

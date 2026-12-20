@@ -35,7 +35,7 @@ def visual(key, columns=80, rows=24, pattern=False, duration=0.02, events=(), sl
         ]
     commands += [
         "r2gg play", "?e VISUAL_DONE", "pxj 2 @0xc000",
-        "r2gg status", "e esil.maxbacksteps", "q!",
+        "r2gg status", "e gg.renderer", "e esil.maxbacksteps", "q!",
     ]
     process = subprocess.Popen(
         [R2, "-N", "-q", "-i", PLUGIN, "-e", "scr.interactive=true", "-e",
@@ -141,6 +141,18 @@ def test_pixels():
 
 
 
+def test_renderers():
+    output = visual("\x1b[?11u\x1b[112;1:1u\x1b[112;1:2u\x1b[112;1:3u",
+                    80, 38, True, duration=0.2)
+    assert "p prim |" in output and "p prib |" not in output
+    assert "prim" in output.split("VISUAL_DONE")[-1]
+    output = visual("pp", duration=0.2)
+    assert "p prib |" in output and re.search("[\u2800-\u28ff]", output)
+    output = visual("pppppp", duration=0.2)
+    assert "pri" in output.split("VISUAL_DONE")[-1].split()
+    print("Renderer cycling, persistence, and monochrome Braille: OK")
+
+
 def test_frame_pacing():
     times = []
     for sleep_us in (0, 16000, 1000000):
@@ -157,5 +169,6 @@ def test_frame_pacing():
 if __name__ == "__main__":
     test_keys()
     test_pixels()
+    test_renderers()
     test_held_buttons()
     test_frame_pacing()

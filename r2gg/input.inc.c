@@ -4,6 +4,7 @@ typedef struct {
 	ut64 release[8];
 	ut64 hold_us;
 	ut8 held;
+	ut8 rotate;
 	ut8 escape;
 	ut8 sequence_length;
 	char sequence[64];
@@ -27,6 +28,10 @@ static ut8 gamegear_visual_key(int key) {
 static bool gamegear_input_event(GameGearInput *input, ut32 key, ut32 modifiers, ut32 event, bool enhanced) {
 	if (event != 3 && (key == 'q' || key == 3 || key == 4 || ((modifiers & 4) && (key == 'c' || key == 'd')))) {
 		return false;
+	}
+	if (key == 'p' && event == 1) {
+		input->rotate++;
+		return true;
 	}
 	ut8 mask = gamegear_visual_key (key);
 	ut64 now = r_time_now_mono ();

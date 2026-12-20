@@ -695,9 +695,36 @@ fail:
 	return false;
 }
 
+static const char *const renderers[] = { "pri", "prim", "prib", "pric", "pria", "prig" };
+
+static int gamegear_renderer_index(const char *name) {
+	int i;
+	for (i = 0; i < R_ARRAY_SIZE (renderers); i++) {
+		if (!strcmp (name, renderers[i])) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static bool gamegear_renderer_config(void *user, void *data) {
+	RConfigNode *node = data;
+	if (gamegear_renderer_index (node->value) < 0) {
+		R_LOG_ERROR ("gg.renderer must be pri, prim, prib, pric, pria or prig");
+		return false;
+	}
+	return true;
+}
+
 static int gamegear_image_mode(RCoreGameGear *gg) {
-	int color = r_config_get_i (gg->core->config, "scr.color");
-	return color >= 3? 'r': color == 2? '2': color == 1? 'A': 'a';
+	RConfig *config = gg->core->config;
+	const char *renderer = r_config_get (config, "gg.renderer");
+	int color = r_config_get_i (config, "scr.color");
+	int mode = renderer[3];
+	if (!color) {
+		return mode == 'b'? 'B': 'a';
+	}
+	return mode? mode: color >= 3? 'r': color == 2? '2': 'A';
 }
 
 static char *gamegear_screen(RCoreGameGear *gg) {
@@ -731,7 +758,7 @@ static char *gamegear_maps(RCoreGameGear *gg) {
 
 #include "input.inc.c"
 
-static char *gamegear_scaled(RCoreGameGear *gg, const ut8 *pixels, int cols, int rows) {
+static char *gamegear_scaled(const ut8 *pixels, int cols, int rows, int mode) {
 	int width = R_MIN (160, cols), height = R_MIN (144, rows * 2);
 	if (width * 144 < height * 160) {
 		height = width * 144 / 160;
@@ -760,7 +787,7 @@ static char *gamegear_scaled(RCoreGameGear *gg, const ut8 *pixels, int cols, int
 			}
 		}
 	}
-	char *result = r_cons_image (scaled, width * height * 3, width, gamegear_image_mode (gg), 3);
+	char *result = r_cons_image (scaled, width * height * 3, width, mode, 3);
 	free (scaled);
 	return result;
 }
@@ -772,20 +799,19 @@ static bool gamegear_visual_draw(RCoreGameGear *gg, ut8 *pixels, const GameGearI
 	if (cols < 1 || rows < 3) {
 		return true;
 	}
-	char *screen;
-	if (cols >= 160 && rows >= 74) {
-		screen = gamegear_screen (gg);
-	} else {
-		if (r_io_fd_read_at (gg->io, gg->frame_fd, 0, pixels, GG_FRAME_SIZE) != GG_FRAME_SIZE) {
-			return false;
-		}
-		screen = gamegear_scaled (gg, pixels, cols, rows - 2);
+	int mode = gamegear_image_mode (gg);
+	int scale = (mode == 'b' || mode == 'B' || mode == 'm')? 2: 1;
+	if (r_io_fd_read_at (gg->io, gg->frame_fd, 0, pixels, GG_FRAME_SIZE) != GG_FRAME_SIZE) {
+		return false;
 	}
+	char *screen = cols * scale >= 160 && (rows - 2) * scale >= 72
+		? r_cons_image (pixels, GG_FRAME_SIZE, 160, mode, 3)
+		: gamegear_scaled (pixels, cols * scale, (rows - 2) * scale, mode);
 	if (!screen) {
 		return false;
 	}
 	r_cons_gotoxy (cons, 1, 1);
-	r_cons_println (cons, "r2gg | hjkl arrows | a/s A/B | F Start | q quit");
+	r_cons_printf (cons, "r2gg | hjkl arrows | a/s A/B | F Start | p %s | q quit\n", r_config_get (gg->core->config, "gg.renderer"));
 	r_cons_print (cons, screen);
 	r_cons_printf (cons, "frames=%"PFMT64u" cycles=%"PFMT64u" input=%s", gg->frames, gg->cycles, input->event_types? "press/release": "timed");
 	if (!input->event_types) {
@@ -804,7 +830,7 @@ static void gamegear_visual(RCoreGameGear *gg, ut32 hold_ms) {
 		R_LOG_ERROR ("Game Gear play mode requires scr.interactive=true");
 		return;
 	}
-	ut8 *pixels = malloc (GG_FRAME_SIZE * 2);
+	ut8 *pixels = malloc (GG_FRAME_SIZE);
 	if (!pixels) {
 		return;
 	}
@@ -842,6 +868,14 @@ static void gamegear_visual(RCoreGameGear *gg, ut32 hold_ms) {
 	bool audio_ready = false;
 	bool failed = false;
 	while (!r_cons_is_breaked (cons) && gamegear_visual_input (gg, &input)) {
+		if (input.rotate) {
+			int index = gamegear_renderer_index (r_config_get (core->config, "gg.renderer"));
+			index = (index + input.rotate) % R_ARRAY_SIZE (renderers);
+			r_config_set (core->config, "gg.renderer", renderers[index]);
+			input.rotate = 0;
+			r_cons_clear (cons);
+			next_render = 0;
+		}
 		if (audio) {
 			gamegear_audio_flush (gg);
 			if (!audio_ready && gg->audio_produced - gg->audio_consumed >= GG_AUDIO_PRIME_BYTES) {
@@ -913,7 +947,8 @@ static char *gamegear_cmd(RCore *core, const char *cmd) {
 			"| r2gg          initialize Game Gear peripherals (Sega mapper)\n"
 			"| r2gg-         release peripherals and restore the previous IO bank\n"
 			"| r2gg keys N   held buttons: right=1 left=2 up=4 down=8 A=16 B=32 start=128\n"
-			"| r2gg screen   render the 160x144 framebuffer using scr.color\n"
+			"| r2gg screen   render the 160x144 framebuffer using gg.renderer and scr.color\n"
+			"| e gg.renderer=pri  p cycles pri, prim, prib, pric, pria, prig during play\n"
 			"| r2gg audio    play pending stereo PCM through r2au (audio- stops playback)\n"
 			"| r2gg play [hold-ms] play with hjkl, a/s, F, q; legacy key hold defaults to 500 ms\n"
 			"| e gg.usleep=16000 maximum frame-deadline sleep in microseconds (0 disables sleeping)\n"
@@ -997,13 +1032,16 @@ static bool gamegear_core_init(RCorePluginSession *session) {
 	r_config_lock (config, false);
 	RConfigNode *node = r_config_set_i_cb (config, "gg.usleep", 16000, gamegear_sleep_config);
 	r_config_desc (config, "gg.usleep", "Maximum sleep in microseconds while waiting for the next emulated frame (0 busy-waits)");
+	RConfigNode *renderer = r_config_set_cb (config, "gg.renderer", "pri", gamegear_renderer_config);
+	r_config_desc (config, "gg.renderer", "Framebuffer renderer (pri, prim, prib, pric, pria, prig)");
 	r_config_lock (config, locked);
-	return node != NULL;
+	return node && renderer;
 }
 
 static bool gamegear_core_fini(RCorePluginSession *session) {
 	RCore *core = session->core;
 	r_config_rm (core->config, "gg.usleep");
+	r_config_rm (core->config, "gg.renderer");
 	if (core->esil.esil.libstore) {
 		r_esil_plugin_del (&core->esil.esil, "gamegear");
 	}
