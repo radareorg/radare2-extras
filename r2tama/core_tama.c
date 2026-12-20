@@ -371,11 +371,8 @@ static bool tama_step(RCoreTama *tama) {
 	tama_set_reg (tama, "pc", (pc + 2) & 0x3fff);
 	esil->addr = pc;
 	esil->trap = 0;
-	bool previous_in_step = esil->in_cmd_step;
-	esil->in_cmd_step = true;
 	const char *expression = tama->expressions[index];
 	bool ok = !*expression || r_esil_parse (esil, expression);
-	esil->in_cmd_step = previous_in_step;
 	r_esil_stack_free (esil);
 	if (!ok || esil->trap) {
 		R_LOG_ERROR ("E0C62 ESIL failed at 0x%04x: %s", pc, tama->expressions[index]);

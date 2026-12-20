@@ -19,8 +19,6 @@ static bool test_isa(void) {
 	CHECK (core);
 	RCoreTama *tama = tama_get (&core->esil.esil);
 	REsil *esil = &core->esil.esil;
-	char *step = esil->cmd_step;
-	esil->cmd_step = NULL;
 	unsigned word, trial, accepted = 0;
 	ut32 random = 0x6200;
 	for (word = 0; word < 4096; word++) {
@@ -69,7 +67,6 @@ static bool test_isa(void) {
 		}
 		r_anal_op_fini (&op);
 	}
-	esil->cmd_step = step;
 	printf ("ISA: %u encodings round-trip and execute without ESIL traps over 8 states\n", accepted);
 	r_core_free (core);
 	return true;
