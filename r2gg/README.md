@@ -104,8 +104,11 @@ disables `esil.skipself` so polling loops work. Keep these hooks installed.
 Visual mode caches ESIL expressions and register descriptors while checking
 current instruction bytes, so bank switches and self-modifying RAM code remain
 visible. Instruction fetches use a single IO read, splitting at the 16-bit
-address boundary when necessary. The
-step hook uses the same peripheral-aware execution path. Analysis hints,
+address boundary when necessary. During playback, HALT waits and stable
+zero-byte polling loops (`LD A,(HL) / OR A / JR Z,-4`) run in batches up to
+the next possible video interrupt or frame boundary. Peripheral clocks keep
+running, and manual stepping still executes one instruction or HALT wait
+at a time. Analysis hints,
 ESIL pins, and step-back do not provide a reversible peripheral history.
 Do not use them as a replacement for emulator state snapshots.
 

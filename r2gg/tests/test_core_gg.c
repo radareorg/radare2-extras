@@ -221,6 +221,58 @@ static bool test_cpu_and_interrupts(void) {
 	return true;
 }
 
+static bool test_idle_loops(void) {
+	RCore *core = r_core_new ();
+	CHECK (r_core_file_open (core, "malloc://0x8000", R_PERM_RWX, 0));
+	CHECK (r_core_bin_load (core, "malloc://0x8000", 0));
+	CHECK (gamegear_init (core));
+	REsil *esil = &core->esil.esil;
+	RCoreGameGear *gg = gamegear_get (esil);
+	ut8 loop[] = { 0x7e, 0xb7, 0x28, 0xfc };
+	gamegear_mem_write (esil, 0xc000, loop, sizeof (loop));
+	gamegear_register_set (esil, "hl", 0xc100);
+	gamegear_register_set (esil, "af", 0x44);
+	gamegear_register_set (esil, "mpc", 0xc000);
+	CHECK (gamegear_step (core, gg) && gg->cycles == 7);
+
+	gg->instructions = calloc (GG_INSTRUCTION_CACHE_SIZE, sizeof (GameGearInstruction));
+	CHECK (gg->instructions);
+	gg->line = 191;
+	gg->vdp[1] = 0x20;
+	gamegear_register_set (esil, "iff1", 1);
+	gamegear_register_set (esil, "mpc", 0xc000);
+	gamegear_register_set (esil, "r", 0xfe);
+	CHECK (gamegear_step (core, gg));
+	CHECK (gg->dots == 14 + 9 * 23 && !gg->frames);
+	CHECK (gamegear_register_get (esil, "r") == 0x9a);
+	CHECK (gamegear_register_get (esil, "pc") == 0xc001);
+	CHECK (gamegear_step (core, gg));
+	CHECK (gamegear_step (core, gg));
+	CHECK (gg->frames == 1 && gg->dots == 9);
+	CHECK (gamegear_step (core, gg));
+	CHECK (gamegear_register_get (esil, "pc") == 0x38);
+
+	gg->status = 0;
+	ut8 ready = 1;
+	gamegear_mem_write (esil, 0xc100, &ready, 1);
+	gamegear_register_set (esil, "mpc", 0xc000);
+	CHECK (gamegear_step (core, gg));
+	CHECK (gamegear_step (core, gg));
+	CHECK (gamegear_step (core, gg));
+	CHECK (gamegear_register_get (esil, "pc") == 0xc004);
+	gg->vdp[0] = 0x10;
+	gg->line_irq = false;
+	gamegear_register_set (esil, "halted", 1);
+	CHECK (gamegear_step (core, gg));
+	CHECK (gg->line == 192 && gg->dots >= 224);
+	CHECK (gamegear_step (core, gg));
+	CHECK (gg->line == 193 && gg->line_irq);
+	gamegear_instructions_free (gg->instructions);
+	gg->instructions = NULL;
+	r_core_free (core);
+	return true;
+}
+
 static bool test_register_cache(void) {
 	RCore *core = r_core_new ();
 	CHECK (r_core_file_open (core, "malloc://0x8000", R_PERM_RWX, 0));
@@ -394,7 +446,7 @@ static bool test_esil_opcode_stacks(void) {
 }
 
 int main(void) {
-	if (!test_peripherals () || !test_psg_sample_mode () || !test_z80_bcd_arithmetic () || !test_cpu_and_interrupts () || !test_esil_opcode_stacks () || !test_r2au_streaming () || !test_register_cache () || !test_sleep_config ()) {
+	if (!test_peripherals () || !test_psg_sample_mode () || !test_z80_bcd_arithmetic () || !test_idle_loops () || !test_cpu_and_interrupts () || !test_esil_opcode_stacks () || !test_r2au_streaming () || !test_register_cache () || !test_sleep_config ()) {
 		return 1;
 	}
 	puts ("Game Gear peripheral, ESIL, interrupt and r2au streaming tests passed");

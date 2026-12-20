@@ -434,6 +434,13 @@ static bool gamegear_condition(REsil *esil, int cc) {
 	return (cc & 1)? value: !value;
 }
 
+// Stop before the next possible VDP interrupt or frame boundary.
+// With line interrupts disabled, only VBlank can wake the CPU.
+static int gamegear_idle_budget(const RCoreGameGear *gg) {
+	int lines = (gg->vdp[0] & 0x10)? 1: (gg->line < 192? 192: 262) - gg->line;
+	return lines * 228 - gg->dots - 1;
+}
+
 static bool gamegear_step(RCore *core, RCoreGameGear *gg) {
 	REsil *esil = &core->esil.esil;
 	ut16 pc = gamegear_register_get (esil, "pc");
@@ -457,7 +464,8 @@ static bool gamegear_step(RCore *core, RCoreGameGear *gg) {
 		return true;
 	}
 	if (gamegear_register_get (esil, "halted")) {
-		gamegear_tick (gg, 4);
+		int waits = gg->instructions && !irq? gamegear_idle_budget (gg) / 4: 1;
+		gamegear_tick (gg, 4 * R_MAX (1, waits));
 		return true;
 	}
 	ut8 bytes[4];
@@ -503,6 +511,18 @@ static bool gamegear_step(RCore *core, RCoreGameGear *gg) {
 		if (!delay) {
 			gamegear_register_set (esil, "iff1", 1);
 			gamegear_register_set (esil, "iff2", 1);
+		}
+	}
+	// LD A,(HL) / OR A / JR Z,-4. Once A and F are stable, only R
+	// changes on each repeat. RAM cannot change until the CPU writes it.
+	// AF = 0x0044 means A is zero with just zero and parity set.
+	if (gg->instructions && bytes[0] == 0x7e && bytes[1] == 0xb7 && bytes[2] == 0x28 && bytes[3] == 0xfc
+			&& !irq && !delay && gamegear_register_get (esil, "af") == 0x0044) {
+		const int loop_cycles = 7 + 4 + 12;
+		int repeats = (gamegear_idle_budget (gg) - cycles) / loop_cycles;
+		if (repeats > 0) {
+			cycles += repeats * loop_cycles;
+			gamegear_register_set (esil, "r", (refresh & 128) | ((refresh + 1 + 3 * repeats) & 127));
 		}
 	}
 	gamegear_register_set (esil, "mpc", (ut16)gamegear_register_get (esil, "pc"));
