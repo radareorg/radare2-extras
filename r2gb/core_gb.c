@@ -194,7 +194,8 @@ static bool gameboy_mem_write(REsil *esil, ut64 addr, const ut8 *buf, int len) {
 			}
 			continue;
 		}
-		bool timer_signal = gameboy_timer_signal (gb);
+		bool timer_write = at == 0xff04 || at == 0xff07;
+		bool timer_signal = timer_write && gameboy_timer_signal (gb);
 		switch (at) {
 		case 0xff00:
 			value = 0xc0 | (value & 0x30) | 0xf;
@@ -223,7 +224,7 @@ static bool gameboy_mem_write(REsil *esil, ut64 addr, const ut8 *buf, int len) {
 		}
 		}
 		gameboy_write (gb, at, value);
-		if ((at == 0xff04 || at == 0xff07) && timer_signal && !gameboy_timer_signal (gb)) {
+		if (timer_signal && !gameboy_timer_signal (gb)) {
 			gameboy_timer_increment (gb);
 		}
 	}
@@ -389,6 +390,8 @@ static void gameboy_tick(RCoreGameBoy *gb, int cycles) {
 	static const ut8 timer_bits[] = { 9, 3, 5, 7 };
 	ut8 ports[0x80];
 	r_io_fd_read_at (gb->io, gb->ram_fd, 0xff00, ports, sizeof (ports));
+	ut8 previous[sizeof (ports)];
+	memcpy (previous, ports, sizeof (ports));
 	ut16 timer_mask = 1 << timer_bits[ports[7] & 3];
 	int i;
 	for (i = 0; i < cycles; i++) {
@@ -425,6 +428,7 @@ static void gameboy_tick(RCoreGameBoy *gb, int cycles) {
 		ports[0x44] = y;
 		if (y < 144 && dot == 252) {
 			r_io_fd_write_at (gb->io, gb->ram_fd, 0xff00, ports, sizeof (ports));
+			memcpy (previous, ports, sizeof (ports));
 			gameboy_scanline (gb, y);
 		}
 		if (gb->dots == 144 * 456) {
@@ -443,7 +447,9 @@ static void gameboy_tick(RCoreGameBoy *gb, int cycles) {
 		gb->stat_irq = irq;
 	}
 	ports[0x26] = gameboy_apu_read (&gb->apu, 0xff26);
-	r_io_fd_write_at (gb->io, gb->ram_fd, 0xff00, ports, sizeof (ports));
+	if (memcmp (previous, ports, sizeof (ports))) {
+		r_io_fd_write_at (gb->io, gb->ram_fd, 0xff00, ports, sizeof (ports));
+	}
 }
 
 static void gameboy_fini(REsil *esil, void *user) {
@@ -655,9 +661,18 @@ fail:
 	return false;
 }
 
+static ut8 gameboy_pending(RCoreGameBoy *gb) {
+	// IF and IE share the last page of gb.ram. Read both in one IO call during play.
+	ut8 page[0x100];
+	if (gb->instructions && r_io_fd_read_at (gb->io, gb->ram_fd, 0xff00, page, sizeof (page)) == sizeof (page)) {
+		return page[0x0f] & page[0xff] & 0x1f;
+	}
+	return gameboy_read (gb, 0xff0f) & gameboy_read (gb, 0xffff) & 0x1f;
+}
+
 static bool gameboy_step(RCore *core, RCoreGameBoy *gb) {
 	REsil *esil = &core->esil.esil;
-	ut8 pending = gameboy_read (gb, 0xff0f) & gameboy_read (gb, 0xffff) & 0x1f;
+	ut8 pending = gameboy_pending (gb);
 	if (pending) {
 		gb->halted = false;
 		if (gameboy_register_get (esil, "ime")) {
@@ -743,7 +758,7 @@ static bool gameboy_step(RCore *core, RCoreGameBoy *gb) {
 static bool gameboy_before(RCoreGameBoy *gb, ut16 pc) {
 	RReg *reg = gb->core->anal->reg;
 	ut8 opcode = gameboy_read (gb, pc);
-	ut8 pending = gameboy_read (gb, 0xff0f) & gameboy_read (gb, 0xffff) & 0x1f;
+	ut8 pending = gameboy_pending (gb);
 	gb->did_step = false;
 	if (gb->halt_bug || gb->halted || (pending && r_reg_getv (reg, "ime"))) {
 		r_reg_setv (reg, "pc", pc);

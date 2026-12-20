@@ -8,7 +8,8 @@ PLUGIN=core_gb.$(LIBEXT)
 SOURCES=core_gb.c apu.inc.c input.inc.c instructions.inc.c registers.inc.c
 
 CPPFLAGS+=$(shell $(PKG_CONFIG) --cflags r_core)
-CFLAGS+=-g -Wall -fPIC
+CFLAGS?=-O2 -g
+CFLAGS+=-Wall -fPIC
 LDLIBS+=$(shell $(PKG_CONFIG) --libs r_core)
 
 all: $(PLUGIN)
